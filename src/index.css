@@ -1,0 +1,51 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');
+@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Pretendard Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --color-brand: #0091d5;
+  --color-brand-dark: #0071a8;
+  --color-brand-soft: #e8f6fd;
+  --color-ink: #111827;
+}
+
+/* 한글 단어 중간 줄바꿈 방지 */
+body {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  background: #ffffff;
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+.scrollbar-hide::-webkit-scrollbar { display: none; }
+.scrollbar-hide { scrollbar-width: none; }
+
+summary::-webkit-details-marker { display: none; }
+
+@keyframes concern-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.16);
+  }
+  75% {
+    transform: scale(0.96);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-concern-pop {
+  animation: concern-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-concern-pop {
+    animation: none;
+  }
+}
+

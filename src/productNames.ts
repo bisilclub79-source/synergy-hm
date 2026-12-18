@@ -1,0 +1,62 @@
+import type { Product } from './types';
+import type { Lang } from './i18n';
+
+/** 마스터 가이드 미수록 품목의 영문(브랜드) 표기 — 비한국어 화면에서 사용 */
+export const EN_NAMES: Record<string, string> = {
+  '1': 'Beverage Trio (Noni, SynerMax, Mistica)',
+  '3': 'ProArgi-9+ Active',
+  '4': 'ProArgi-9+ Purple Wave',
+  '21': 'SynerMax',
+  '23': 'VitaLift',
+  '27': 'Mistica',
+  '30': 'Noni Plus',
+  '31': 'Café Indima De-Fat',
+  '32': 'SynerView Collagen',
+  '34': 'Brainiacs Multivitamin & Multimineral',
+  '37': 'SynerFit Diet Jelly',
+  '38': 'Synergy Multi-Enzyme',
+  '40': "l'amara Sun Shield",
+  '45': 'Synergy CoQ10',
+  '49': 'Massage Oil',
+  '53': "l'amara Soothing Vera Gel",
+  '57': 'Lemon Oil',
+  '58': 'Tea Tree Oil',
+  '59': 'Peppermint Oil',
+  '61': 'Menthol Oil',
+  '62': 'SynerFresh Pure Travel Set (3+1)',
+  '63': 'SynerFresh Pure Toothbrush',
+  '64': 'Lavender Oil',
+  '65': 'ProStak Blender Bottle',
+  '67': 'Synergy Crystal Smart Grip',
+  '68': 'Sitok Eco Bag',
+  '69': 'Sitok Eco Bag',
+  '70': 'Synergy Crystal Smart Grip',
+  '71': 'Rosemary Oil',
+  '72': 'ProArgi-9 USB',
+  '73': 'Herb Shaker (1,000ml)',
+  '74': 'Synergy Vacuum Tumbler',
+  '75': 'One-Pack Pouch',
+  '76': 'SynerFresh Pure Toothpaste',
+  '77': 'Synergy Straw Shaker',
+  '78': 'SynerFresh Pure Travel Set',
+  '79': 'SLM Powder Container',
+  '80': 'Clear Roll-On Bottle',
+  '81': 'Synergy Eco Bag',
+  '82': 'Synergy Clip Pen Set',
+  '83': 'Trulium Multi-Type Cotton Pads',
+  '84': 'Synergy Popcorn Stand',
+  '85': 'Synergy Planner Refill',
+  '86': 'Dropper Bottle 2 oz',
+  '87': 'New Herb Container',
+  '88': 'New Herb Container',
+  '89': 'Synergy Zipper Bag',
+  '90': 'Elite Health Zipper Bag',
+  '91': 'Beverage Gift Shopping Bag',
+  '92': 'Pump Dispenser',
+  '93': 'Spray Bottle',
+};
+
+export const displayName = (product: Pick<Product, 'id' | 'name' | 'englishName'>, lang: Lang): string => {
+  if (lang === 'ko') return product.name;
+  return product.englishName || EN_NAMES[product.id] || product.name;
+};

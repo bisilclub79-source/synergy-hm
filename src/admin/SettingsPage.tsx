@@ -1,0 +1,381 @@
+import { useEffect, useState } from 'react';
+import { Check, CloudUpload, Copy, Database, ExternalLink, HardDrive, ShieldCheck } from 'lucide-react';
+import type { FullShopSettings, StoreFaq } from '../types';
+import { FIREBASE_CONFIG_SUMMARY } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
+import {
+  fetchAllProductsAdmin,
+  fetchCatalogMeta,
+  fetchShopSettings,
+  migrateProductImagesToStorage,
+  saveShopSettingsFirestore,
+  seedCatalogToFirestore,
+  type CatalogMeta,
+  type StorageMigrationProgress,
+} from '../lib/firestoreStore';
+import { isFirebaseStorageUrl, STORAGE_RULES_SNIPPET } from '../lib/firebaseStorage';
+import { FirebaseSyncPanel } from '../components/FirebaseSyncPanel';
+
+const inputCls = 'w-full h-10 px-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
+const textareaCls = 'w-full p-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
+
+type Tab = 'firebase' | 'shop' | 'assistant';
+
+export function SettingsPage() {
+  const { user } = useAuth();
+  const [s, setS] = useState<FullShopSettings | null>(null);
+  const [meta, setMeta] = useState<CatalogMeta | null>(null);
+  const [stats, setStats] = useState({ total: 0, storage: 0 });
+  const [tab, setTab] = useState<Tab>('firebase');
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [migProgress, setMigProgress] = useState<StorageMigrationProgress | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const loadAll = () => {
+    Promise.all([fetchShopSettings(), fetchAllProductsAdmin(), fetchCatalogMeta()])
+      .then(([settings, products, m]) => {
+        setS(settings);
+        setMeta(m);
+        setStats({
+          total: products.length,
+          storage: products.filter((p) => isFirebaseStorageUrl(p.imageUrl)).length,
+        });
+      })
+      .catch((e) => setMsg({ ok: false, text: e.message }));
+  };
+
+  useEffect(loadAll, []);
+
+  if (!s) return <div className="p-6 text-sm text-gray-400">Firestore에서 설정 불러오는 중…</div>;
+
+  const saveSettings = async (next: FullShopSettings, successText = '설정이 Firestore에 저장되었습니다.') => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const updated = await saveShopSettingsFirestore(next);
+      setS(updated);
+      setMsg({ ok: true, text: successText });
+    } catch (e: any) {
+      setMsg({ ok: false, text: e.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runSeed = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await seedCatalogToFirestore((done, total) => {
+        setMsg({ ok: true, text: `Firestore 제품 동기화 중… (${done}/${total})` });
+      });
+      setMsg({ ok: true, text: `Firestore 동기화 완료! 총 ${res.count}개 제품(신규 ${res.created} · 갱신 ${res.updated}) 및 기본 설정이 저장되었습니다.` });
+      loadAll();
+    } catch (e: any) {
+      setMsg({ ok: false, text: e.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runImageMigration = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const products = await fetchAllProductsAdmin();
+      if (products.length === 0) {
+        setMsg({ ok: false, text: '먼저 "1단계: 전체 제품 Firestore 동기화"를 실행해 주세요.' });
+        return;
+      }
+      const res = await migrateProductImagesToStorage(products, (p) => setMigProgress(p));
+      setMsg({
+        ok: true,
+        text: `Firebase Storage 이미지 일괄 이전 완료! (신규 업로드 ${res.migrated}건 · 기존 Storage ${res.skipped}건 · 실패 ${res.failed}건)`,
+      });
+      loadAll();
+    } catch (e: any) {
+      setMsg({ ok: false, text: e.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyStorageRules = () => {
+    navigator.clipboard.writeText(STORAGE_RULES_SNIPPET);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const updateFaq = (idx: number, patch: Partial<StoreFaq>) => {
+    setS(cur => cur ? ({
+      ...cur,
+      assistant: {
+        ...cur.assistant,
+        faqs: cur.assistant.faqs.map((f, i) => (i === idx ? { ...f, ...patch } : f)),
+      },
+    }) : cur);
+  };
+
+  const tabs: { id: Tab; label: string }[] = [
+    { id: 'firebase', label: 'Firebase Firestore · Storage 연동' },
+    { id: 'shop', label: '쇼핑몰 기본 정보' },
+    { id: 'assistant', label: '제품 검색 · FAQ' },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-bold text-gray-900">세팅 · Firebase</h1>
+        <p className="text-sm text-gray-500 mt-0.5">Firebase Firestore 데이터베이스, Firebase Storage 이미지 보관, 쇼핑몰 정보 및 FAQ를 관리합니다.</p>
+      </div>
+
+      <div className="flex flex-wrap gap-1 border-b border-gray-200">
+        {tabs.map(t => (
+          <button
+            key={t.id}
+            onClick={() => { setTab(t.id); setMsg(null); }}
+            className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors ${tab === t.id ? 'border-brand text-brand-dark' : 'border-transparent text-gray-500 hover:text-gray-900'}`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {msg && (
+        <div className={`text-sm rounded-xl px-4 py-3 border font-medium ${msg.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-700'}`}>
+          {msg.text}
+        </div>
+      )}
+
+      {tab === 'firebase' && (
+        <div className="space-y-5">
+          <FirebaseSyncPanel compact onCompleted={loadAll} />
+
+          <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-gray-900">Firebase 연결 현황</h2>
+                <p className="text-xs text-gray-500 mt-0.5">모든 제품 정보, 주문, 회원 프로필, 장바구니 및 설정이 아래 Firebase 프로젝트에 직접 연동되어 있습니다.</p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Firebase Auth + Firestore + Storage 활성
+              </span>
+            </div>
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3.5">
+                <div className="text-gray-400 font-semibold">Project ID</div>
+                <div className="font-mono font-bold text-gray-900 mt-1">{FIREBASE_CONFIG_SUMMARY.projectId}</div>
+              </div>
+              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3.5">
+                <div className="text-gray-400 font-semibold">Firestore DB ID</div>
+                <div className="font-mono font-bold text-gray-900 mt-1 truncate" title={FIREBASE_CONFIG_SUMMARY.databaseId}>{FIREBASE_CONFIG_SUMMARY.databaseId}</div>
+              </div>
+              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3.5">
+                <div className="text-gray-400 font-semibold">Storage Bucket</div>
+                <div className="font-mono font-bold text-gray-900 mt-1 truncate" title={FIREBASE_CONFIG_SUMMARY.storageBucket}>{FIREBASE_CONFIG_SUMMARY.storageBucket}</div>
+              </div>
+              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3.5">
+                <div className="text-gray-400 font-semibold">인증된 관리자</div>
+                <div className="font-semibold text-gray-900 mt-1 truncate">{user?.email}</div>
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-4 pt-2">
+              <div className="border border-gray-200 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 font-bold text-sm text-gray-900">
+                    <Database className="w-4 h-4 text-brand" />
+                    1단계 · 전체 제품 Firestore 동기화
+                  </div>
+                  <span className="text-xs font-bold text-brand-dark">현재 {stats.total}개 보관중</span>
+                </div>
+                <p className="text-xs text-gray-500 leading-relaxed">
+                  시너지 코리아 전체 제품 정보(가격, 법적 분류, 원료, 기능성, FAQ, 검색 키워드)와 기본 쇼핑몰 설정을 Firestore에 저장합니다. 이미 Storage에 업로드된 이미지는 유지됩니다.
+                </p>
+                <button
+                  type="button"
+                  onClick={runSeed}
+                  disabled={busy}
+                  className="w-full h-10 rounded-xl bg-brand text-white text-xs font-bold hover:bg-brand-dark disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <Database className="w-4 h-4" />
+                  {busy ? '작업 진행 중…' : '전체 제품 · 설정 Firestore에 동기화'}
+                </button>
+              </div>
+
+              <div className="border border-gray-200 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 font-bold text-sm text-gray-900">
+                    <HardDrive className="w-4 h-4 text-brand" />
+                    2단계 · 제품 이미지 Firebase Storage 이전
+                  </div>
+                  <span className="text-xs font-bold text-emerald-700">Storage {stats.storage} / {stats.total}개</span>
+                </div>
+                <p className="text-xs text-gray-500 leading-relaxed">
+                  외부 URL로 연결된 모든 제품 이미지를 다운로드해 Firebase Storage(<code>products/{'{id}'}/...</code>)에 보관하고, Firestore의 이미지 주소를 영구 Storage URL로 자동 교체합니다.
+                </p>
+                <button
+                  type="button"
+                  onClick={runImageMigration}
+                  disabled={busy || stats.total === 0}
+                  className="w-full h-10 rounded-xl bg-gray-900 text-white text-xs font-bold hover:bg-black disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <CloudUpload className="w-4 h-4" />
+                  {busy ? '업로드 진행 중…' : '전체 제품 이미지 Firebase Storage로 일괄 이전'}
+                </button>
+              </div>
+            </div>
+
+            {migProgress && busy && (
+              <div className="bg-brand-soft/60 border border-brand/25 rounded-xl p-4 space-y-2">
+                <div className="flex items-center justify-between text-xs font-semibold text-gray-800">
+                  <span>업로드 중: {migProgress.currentName}</span>
+                  <span>{migProgress.done} / {migProgress.total} (신규 {migProgress.migrated} · 건너뜀 {migProgress.skipped} · 실패 {migProgress.failed})</span>
+                </div>
+                <div className="h-2 rounded-full bg-white overflow-hidden">
+                  <div
+                    className="h-full bg-brand transition-all duration-300"
+                    style={{ width: `${migProgress.total > 0 ? Math.round((migProgress.done / migProgress.total) * 100) : 0}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {meta?.updatedAt && (
+              <div className="text-[11px] text-gray-400">
+                마지막 동기화: {new Date(meta.updatedAt).toLocaleString('ko-KR')} (제품 {meta.productCount}건 · Storage 이미지 {meta.storageMigratedCount}건)
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-gray-900">Firebase Storage 보안 규칙 안내</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Firestore 보안 규칙은 자동 배포되었습니다. 만약 Storage 이미지 업로드 시 권한 오류가 발생하면 아래 규칙을 Firebase 콘솔의 Storage Rules에 게시해 주세요.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={copyStorageRules}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? '복사됨' : '규칙 복사'}
+                </button>
+                <a
+                  href={`https://console.firebase.google.com/project/${FIREBASE_CONFIG_SUMMARY.projectId}/storage/rules`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-gray-900 text-white text-xs font-semibold hover:bg-black"
+                >
+                  Storage 콘솔 열기 <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+            <pre className="bg-gray-50 border border-gray-200 rounded-xl p-4 text-[11px] font-mono overflow-x-auto text-gray-800">
+              {STORAGE_RULES_SNIPPET}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {tab === 'shop' && (
+        <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-5">
+          <div className="grid sm:grid-cols-2 gap-4">
+            <Field label="쇼핑몰 이름"><input className={inputCls} value={s.shop.name} onChange={e => setS({ ...s, shop: { ...s.shop, name: e.target.value } })} /></Field>
+            <Field label="상호명"><input className={inputCls} value={s.shop.companyName} onChange={e => setS({ ...s, shop: { ...s.shop, companyName: e.target.value } })} /></Field>
+            <Field label="대표자명"><input className={inputCls} value={s.shop.ceo} onChange={e => setS({ ...s, shop: { ...s.shop, ceo: e.target.value } })} /></Field>
+            <Field label="사업자등록번호"><input className={inputCls} value={s.shop.businessNo} onChange={e => setS({ ...s, shop: { ...s.shop, businessNo: e.target.value } })} placeholder="000-00-00000" /></Field>
+            <Field label="통신판매업 신고번호"><input className={inputCls} value={s.shop.mailOrderNo} onChange={e => setS({ ...s, shop: { ...s.shop, mailOrderNo: e.target.value } })} /></Field>
+            <Field label="건강기능식품 일반판매업 신고번호"><input className={inputCls} value={s.shop.healthFoodNo} onChange={e => setS({ ...s, shop: { ...s.shop, healthFoodNo: e.target.value } })} /></Field>
+            <Field label="고객센터 전화"><input className={inputCls} value={s.shop.csPhone} onChange={e => setS({ ...s, shop: { ...s.shop, csPhone: e.target.value } })} /></Field>
+            <Field label="고객센터 이메일"><input className={inputCls} value={s.shop.csEmail} onChange={e => setS({ ...s, shop: { ...s.shop, csEmail: e.target.value } })} /></Field>
+            <Field label="고객센터 운영시간"><input className={inputCls} value={s.shop.csHours} onChange={e => setS({ ...s, shop: { ...s.shop, csHours: e.target.value } })} /></Field>
+            <Field label="개인정보보호책임자"><input className={inputCls} value={s.shop.privacyOfficer} onChange={e => setS({ ...s, shop: { ...s.shop, privacyOfficer: e.target.value } })} /></Field>
+          </div>
+          <Field label="사업장 주소"><input className={inputCls} value={s.shop.address} onChange={e => setS({ ...s, shop: { ...s.shop, address: e.target.value } })} /></Field>
+          <div className="flex justify-end">
+            <button onClick={() => saveSettings(s, '쇼핑몰 기본 정보가 Firestore에 저장되었습니다.')} disabled={busy} className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50">
+              쇼핑몰 정보 저장
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tab === 'assistant' && (
+        <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-6">
+          <div>
+            <h2 className="text-base font-bold text-gray-900">제품 검색 (상담창) 설정</h2>
+            <p className="text-xs text-gray-500 mt-0.5">제품 질문은 Firestore의 제품 정보·키워드·FAQ를 사용하고, 배송·교환·결제 등 공통 질문은 아래 FAQ로 답합니다.</p>
+          </div>
+
+          <Field label="첫 인사말">
+            <textarea rows={2} className={textareaCls} value={s.assistant.greeting} onChange={e => setS({ ...s, assistant: { ...s.assistant, greeting: e.target.value } })} />
+          </Field>
+          <Field label="추천 질문 버튼 (한 줄에 하나씩)">
+            <textarea
+              rows={4}
+              className={textareaCls}
+              value={s.assistant.suggestions.join('\n')}
+              onChange={e => setS({ ...s, assistant: { ...s.assistant, suggestions: e.target.value.split('\n').map(v => v.trim()).filter(Boolean) } })}
+            />
+          </Field>
+
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <div className="text-xs font-bold text-gray-700">쇼핑몰 공통 FAQ</div>
+                <div className="text-[11px] text-gray-400">답변에서 <code>{'{fee}'}</code>, <code>{'{threshold}'}</code>, <code>{'{jeju}'}</code>, <code>{'{returnFee}'}</code>, <code>{'{csPhone}'}</code> 변수를 쓸 수 있습니다.</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setS({ ...s, assistant: { ...s.assistant, faqs: [...s.assistant.faqs, { id: `faq-${Date.now()}`, q: '', a: '', keywords: [] }] } })}
+                className="text-xs font-bold text-brand"
+              >
+                + FAQ 추가
+              </button>
+            </div>
+            <div className="space-y-3">
+              {s.assistant.faqs.map((f, idx) => (
+                <div key={f.id || idx} className="border border-gray-200 rounded-xl p-4 bg-gray-50 space-y-2">
+                  <div className="flex gap-2">
+                    <input className={inputCls} placeholder="질문" value={f.q} onChange={e => updateFaq(idx, { q: e.target.value })} />
+                    <button type="button" onClick={() => setS({ ...s, assistant: { ...s.assistant, faqs: s.assistant.faqs.filter((_, i) => i !== idx) } })} className="px-3 h-10 rounded-lg border border-gray-200 bg-white text-xs text-red-500 shrink-0">삭제</button>
+                  </div>
+                  <textarea rows={2} className={textareaCls} placeholder="답변" value={f.a} onChange={e => updateFaq(idx, { a: e.target.value })} />
+                  <input
+                    className={inputCls}
+                    placeholder="매칭 키워드 (쉼표 구분)"
+                    value={f.keywords.join(', ')}
+                    onChange={e => updateFaq(idx, { keywords: e.target.value.split(',').map(v => v.trim()).filter(Boolean) })}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button onClick={() => saveSettings(s, '제품 검색 FAQ 설정이 Firestore에 저장되었습니다.')} disabled={busy} className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50">
+              제품 검색 설정 저장
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block">
+      <span className="block text-xs font-semibold text-gray-600 mb-1.5">{label}</span>
+      {children}
+    </label>
+  );
+}

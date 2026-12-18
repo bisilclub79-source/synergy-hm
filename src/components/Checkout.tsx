@@ -1,0 +1,289 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Check, LogIn, X } from 'lucide-react';
+import { useI18n, formatKRW } from '../i18n';
+import { useCart, resolveLines, summarize } from '../cart';
+import { useCatalog } from '../store/catalog';
+import { useAuth } from '../lib/auth';
+import { displayName } from '../productNames';
+import { ProductVisual } from './ProductVisual';
+import { PAY_METHODS, PayMethod, PaymentConfig, PaymentResult, getPaymentConfig, processPayment } from '../lib/payment';
+
+interface CheckoutProps {
+  /** 리다이렉트 결제 복귀 등 외부에서 전달된 결과 */
+  externalResult?: PaymentResult | null;
+  onCloseResult?: () => void;
+}
+
+const inputCls = 'w-full h-11 px-4 rounded-lg border border-gray-300 text-sm text-gray-900 outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 placeholder:text-gray-400';
+
+function Field({ label, required, children }: { label: string; required?: boolean; children: React.ReactNode }) {
+  return (
+    <label className="block">
+      <span className="block text-xs font-semibold text-gray-600 mb-1.5">{label}{required && <span className="text-red-500 ml-0.5">*</span>}</span>
+      {children}
+    </label>
+  );
+}
+
+function ResultView({ result, onClose, onRetry }: { result: PaymentResult; onClose: () => void; onRetry?: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div className="p-8 sm:p-10 text-center">
+      <div className={`w-16 h-16 mx-auto rounded-full flex items-center justify-center ${result.ok ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-500'}`}>
+        {result.ok ? <Check className="w-8 h-8" /> : <X className="w-8 h-8" />}
+      </div>
+      <h2 className="text-xl font-bold text-gray-900 mt-5">{result.ok ? t.checkout.successTitle : t.checkout.failTitle}</h2>
+      {result.ok ? (
+        <dl className="mt-6 bg-gray-50 rounded-xl p-5 text-sm space-y-2 text-left">
+          <div className="flex justify-between"><dt className="text-gray-500">{t.checkout.orderNo}</dt><dd className="font-mono text-gray-900">{result.orderId}</dd></div>
+          {result.amount > 0 && (
+            <div className="flex justify-between"><dt className="text-gray-500">{t.checkout.paidAmount}</dt><dd className="font-bold text-gray-900">{formatKRW(result.amount)}</dd></div>
+          )}
+          <div className="text-xs text-emerald-700 pt-2">주문 내역이 계정에 안전하게 저장되었습니다. 상단 "주문조회"에서 언제든 확인하실 수 있습니다.</div>
+          {result.mode === 'mock' && <div className="text-xs text-amber-700 pt-1">[{t.checkout.testMode}] {t.checkout.testModeDesc}</div>}
+        </dl>
+      ) : (
+        <p className="mt-3 text-sm text-gray-500">{'message' in result ? result.message : ''}</p>
+      )}
+      <div className="flex gap-3 justify-center mt-8">
+        {!result.ok && onRetry && <button onClick={onRetry} className="px-6 h-12 rounded-xl border border-gray-300 font-semibold text-gray-700">{t.checkout.retry}</button>}
+        <button onClick={onClose} className="px-8 h-12 rounded-xl bg-gray-900 text-white font-semibold">{t.checkout.close}</button>
+      </div>
+    </div>
+  );
+}
+
+export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
+  const { t, lang } = useI18n();
+  const cart = useCart();
+  const { products, config: shopConfig } = useCatalog();
+  const { user, profile, signInWithGoogle, updateProfile, busy: authBusy, error: authError } = useAuth();
+
+  const [config, setConfig] = useState<PaymentConfig | null>(null);
+  const [form, setForm] = useState({ name: '', phone: '', email: '', zip: '', address1: '', address2: '', memo: '' });
+  const [saveShipping, setSaveShipping] = useState(true);
+  const [payMethod, setPayMethod] = useState<PayMethod>('CARD');
+  const [agree, setAgree] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<PaymentResult | null>(null);
+
+  const open = !!cart.checkoutLines;
+  const resolved = useMemo(() => resolveLines(cart.checkoutLines ?? [], products), [cart.checkoutLines, products]);
+  const sum = summarize(resolved, shopConfig.shipping, form.zip);
+
+  useEffect(() => {
+    if (open) {
+      getPaymentConfig().then(setConfig);
+      setResult(null);
+      setError('');
+    }
+  }, [open]);
+
+  // Auto-fill form from Firebase user profile when opening Checkout or signing in
+  useEffect(() => {
+    if (!open || !user) return;
+    setForm((prev) => ({
+      name: prev.name || profile?.displayName || user.displayName || '',
+      email: prev.email || profile?.email || user.email || '',
+      phone: prev.phone || profile?.phone || '',
+      zip: prev.zip || profile?.shippingAddress?.zip || '',
+      address1: prev.address1 || profile?.shippingAddress?.address1 || '',
+      address2: prev.address2 || profile?.shippingAddress?.address2 || '',
+      memo: prev.memo || profile?.shippingAddress?.memo || '',
+    }));
+  }, [open, user, profile]);
+
+  if (externalResult) {
+    return (
+      <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+        <div className="absolute inset-0 bg-black/40" />
+        <div className="relative bg-white rounded-2xl w-full max-w-md shadow-2xl">
+          <ResultView result={externalResult} onClose={() => onCloseResult?.()} />
+        </div>
+      </div>
+    );
+  }
+  if (!open) return null;
+
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm(f => ({ ...f, [k]: e.target.value }));
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) {
+      setError('주문 내역 보관 및 조회를 위해 먼저 Google 로그인을 진행해 주세요.');
+      return;
+    }
+    if (!form.name || !form.phone || !form.email || !form.zip || !form.address1 || !agree) {
+      setError(t.checkout.required);
+      return;
+    }
+    setError('');
+    setBusy(true);
+
+    if (saveShipping) {
+      await updateProfile({
+        displayName: form.name,
+        phone: form.phone,
+        shippingAddress: {
+          zip: form.zip,
+          address1: form.address1,
+          address2: form.address2,
+          memo: form.memo,
+        },
+      }).catch(() => undefined);
+    }
+
+    const res = await processPayment({
+      userId: user.uid,
+      resolved,
+      subtotal: sum.subtotal,
+      shippingFee: sum.shipping,
+      totalAmount: sum.total,
+      customer: { name: form.name, phone: form.phone, email: form.email },
+      shipping: { zip: form.zip, address1: form.address1, address2: form.address2, memo: form.memo },
+      payMethod,
+      lang,
+    });
+    setBusy(false);
+    setResult(res);
+    if (res.ok && cart.checkoutSource === 'cart') cart.clear();
+  };
+
+  const close = () => { if (!busy) cart.endCheckout(); };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-stretch sm:items-center justify-center sm:p-6">
+      <div className="absolute inset-0 bg-black/40" onClick={close} />
+      <div className="relative bg-white w-full sm:max-w-4xl sm:rounded-2xl shadow-2xl flex flex-col max-h-full overflow-hidden">
+        <div className="flex items-center justify-between px-6 h-16 border-b border-gray-200 shrink-0">
+          <h2 className="text-lg font-bold text-gray-900">{t.checkout.title}</h2>
+          <button onClick={close} className="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-500" aria-label="close">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {result ? (
+          <ResultView result={result} onClose={() => cart.endCheckout()} onRetry={() => setResult(null)} />
+        ) : (
+          <form onSubmit={submit} className="flex-1 overflow-y-auto grid md:grid-cols-[1fr_340px]">
+            <div className="p-6 space-y-7">
+              {!user ? (
+                <div className="bg-brand-soft/60 border border-brand/25 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-bold text-gray-900">Google 로그인 후 주문하기</div>
+                    <p className="text-xs text-gray-600 mt-1">
+                      로그인하면 주문 내역과 배송 정보가 계정에 안전하게 저장되어 언제든 배송 상태를 확인할 수 있습니다.
+                    </p>
+                    {authError && <p className="text-xs text-red-600 mt-1.5">{authError}</p>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => signInWithGoogle()}
+                    disabled={authBusy}
+                    className="shrink-0 h-11 px-5 rounded-xl bg-gray-900 text-white text-sm font-bold hover:bg-black flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    {authBusy ? '로그인 중…' : 'Google로 로그인'}
+                  </button>
+                </div>
+              ) : (
+                <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-4 py-3 flex items-center justify-between text-xs text-emerald-900">
+                  <span><b>{profile?.displayName || user.displayName}</b> ({user.email}) 계정으로 주문합니다.</span>
+                  <span className="font-semibold text-emerald-700">Firestore 연동됨</span>
+                </div>
+              )}
+
+              {config?.mode === 'mock' && (
+                <div className="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-4 py-3">
+                  <b>{t.checkout.testMode}</b> · {t.checkout.testModeDesc}
+                </div>
+              )}
+
+              <section className="space-y-4">
+                <h3 className="text-sm font-bold text-gray-900">{t.checkout.orderer}</h3>
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <Field label={t.checkout.name} required><input className={inputCls} value={form.name} onChange={set('name')} autoComplete="name" /></Field>
+                  <Field label={t.checkout.phone} required><input className={inputCls} value={form.phone} onChange={set('phone')} inputMode="tel" autoComplete="tel" placeholder="010-0000-0000" /></Field>
+                </div>
+                <Field label={t.checkout.email} required><input className={inputCls} type="email" value={form.email} onChange={set('email')} autoComplete="email" /></Field>
+              </section>
+
+              <section className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-gray-900">{t.checkout.shippingInfo}</h3>
+                  {user && (
+                    <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer">
+                      <input type="checkbox" checked={saveShipping} onChange={e => setSaveShipping(e.target.checked)} className="accent-brand" />
+                      기본 배송지로 저장
+                    </label>
+                  )}
+                </div>
+                <div className="grid grid-cols-[140px_1fr] gap-4">
+                  <Field label={t.checkout.zip} required><input className={inputCls} value={form.zip} onChange={set('zip')} inputMode="numeric" autoComplete="postal-code" /></Field>
+                  <Field label={t.checkout.address1} required><input className={inputCls} value={form.address1} onChange={set('address1')} autoComplete="address-line1" /></Field>
+                </div>
+                <Field label={t.checkout.address2}><input className={inputCls} value={form.address2} onChange={set('address2')} autoComplete="address-line2" /></Field>
+                <Field label={t.checkout.memo}><input className={inputCls} value={form.memo} onChange={set('memo')} /></Field>
+              </section>
+
+              <section className="space-y-3">
+                <h3 className="text-sm font-bold text-gray-900">{t.checkout.payMethod}</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  {PAY_METHODS.map(m => (
+                    <button
+                      type="button"
+                      key={m}
+                      onClick={() => setPayMethod(m)}
+                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors ${payMethod === m ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
+                    >
+                      {t.checkout.methods[m]}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            </div>
+
+            <aside className="bg-gray-50 border-t md:border-t-0 md:border-l border-gray-200 p-6 flex flex-col">
+              <h3 className="text-sm font-bold text-gray-900 mb-4">{t.checkout.summary}</h3>
+              <ul className="space-y-3 mb-5 max-h-64 overflow-y-auto">
+                {resolved.map(l => (
+                  <li key={l.id} className="flex gap-3 items-center">
+                    <div className="w-12 h-12 rounded-lg bg-white border border-gray-200 flex items-center justify-center overflow-hidden shrink-0">
+                      <ProductVisual product={l.product} products={products} size="thumb" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-medium text-gray-900 line-clamp-2">{displayName(l.product, lang)}</p>
+                      <p className="text-[11px] text-gray-400">{formatKRW(l.product.price)} × {l.qty}</p>
+                    </div>
+                    <span className="text-xs font-bold text-gray-900">{formatKRW(l.lineTotal)}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="space-y-2 text-sm border-t border-gray-200 pt-4">
+                <div className="flex justify-between text-gray-600"><span>{t.cart.subtotal}</span><span>{formatKRW(sum.subtotal)}</span></div>
+                <div className="flex justify-between text-gray-600"><span>{t.cart.shipping}</span><span>{sum.shipping === 0 ? t.cart.free : formatKRW(sum.shipping)}</span></div>
+                <div className="flex justify-between font-bold text-gray-900 pt-2"><span>{t.cart.total}</span><span className="text-xl text-brand-dark">{formatKRW(sum.total)}</span></div>
+              </div>
+
+              <label className="flex gap-2 items-start mt-5 text-xs text-gray-600 cursor-pointer">
+                <input type="checkbox" checked={agree} onChange={e => setAgree(e.target.checked)} className="mt-0.5 accent-brand" />
+                {t.checkout.agree}
+              </label>
+              {error && <p className="text-xs text-red-500 mt-3">{error}</p>}
+
+              <button
+                type="submit"
+                disabled={busy || resolved.length === 0 || !user}
+                className="mt-5 w-full h-14 rounded-xl bg-brand text-white font-bold hover:bg-brand-dark disabled:opacity-50 transition-colors"
+              >
+                {!user ? '로그인 후 결제 가능' : busy ? t.checkout.processing : t.checkout.pay(formatKRW(sum.total))}
+              </button>
+              <p className="text-[10px] text-gray-400 mt-3 text-center">Powered by Firebase & PortOne</p>
+            </aside>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

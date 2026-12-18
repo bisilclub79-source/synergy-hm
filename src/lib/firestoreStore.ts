@@ -1,0 +1,1131 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { getProducts } from '../data';
+import { getProductInfo } from '../catalog';
+import { EN_NAMES } from '../productNames';
+import {
+  CATEGORIES,
+  LEGAL_TYPES,
+  type CatalogItem,
+  type ConcernTag,
+  type Courier,
+  type FullShopSettings,
+  type OrderRecord,
+  type OrderStatus,
+  type StoreFaq,
+} from '../types';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  deleteStorageImage,
+  isFirebaseStorageUrl,
+  isOptimizedStorageImageUrl,
+  migrateImageUrlToStorage,
+} from './firebaseStorage';
+
+export const DEFAULT_COURIERS: Courier[] = [
+  { code: 'cj', name: 'CJ대한통운', trackingUrl: 'https://trace.cjlogistics.com/next/tracking.html?wblNo={no}', enabled: true },
+  { code: 'lotte', name: '롯데택배', trackingUrl: 'https://www.lotteglogis.com/home/reservation/tracking/linkView?InvNo={no}', enabled: true },
+  { code: 'hanjin', name: '한진택배', trackingUrl: 'https://www.hanjin.com/kor/CMS/DeliveryMgr/WaybillResult.do?mCode=MN038&schLang=KR&wblnumText2={no}', enabled: true },
+  { code: 'epost', name: '우체국택배', trackingUrl: 'https://service.epost.go.kr/trace.RetrieveDomRigiTraceList.comm?sid1={no}', enabled: true },
+  { code: 'logen', name: '로젠택배', trackingUrl: 'https://www.ilogen.com/web/personal/trace/{no}', enabled: true },
+  { code: 'kdexp', name: '경동택배', trackingUrl: 'https://kdexp.com/service/delivery/etc/delivery.do?barcode={no}', enabled: false },
+];
+
+export const DEFAULT_FAQS: StoreFaq[] = [
+  { id: 'faq-ship-fee', q: '배송비는 얼마인가요?', a: '기본 배송비는 {fee}이며, {threshold} 이상 구매 시 무료배송입니다. 제주 지역은 {jeju}이 추가됩니다.', keywords: ['배송비', '택배비', '무료배송', 'shipping', '운임'] },
+  { id: 'faq-ship-time', q: '배송은 얼마나 걸리나요?', a: '결제 완료 후 영업일 기준 1~3일 이내 출고되며, 출고 후 보통 1~2일 내 받아보실 수 있습니다. (도서산간 지역은 추가 소요)', keywords: ['배송기간', '언제', '도착', '며칠', '출고', '배송'] },
+  { id: 'faq-tracking', q: '주문/배송 조회는 어떻게 하나요?', a: '로그인 후 상단의 "내 주문 / 주문조회"에서 주문 상태와 송장번호를 바로 확인하실 수 있습니다.', keywords: ['주문조회', '배송조회', '송장', '운송장', '조회', 'tracking'] },
+  { id: 'faq-return', q: '교환·반품은 어떻게 하나요?', a: '상품 수령 후 7일 이내 고객센터로 접수해 주세요. 단순 변심의 경우 왕복 배송비 {returnFee}이 부과되며, 개봉·섭취한 식품은 교환·반품이 제한될 수 있습니다.', keywords: ['교환', '반품', '환불', '취소', '청약철회'] },
+  { id: 'faq-payment', q: '어떤 결제수단을 쓸 수 있나요?', a: '신용·체크카드, 간편결제, 실시간 계좌이체, 가상계좌를 이용하실 수 있습니다.', keywords: ['결제', '카드', '계좌이체', '무통장', '가상계좌', '간편결제'] },
+  { id: 'faq-cs', q: '고객센터 연락처가 궁금해요', a: '고객센터 {csPhone} ({csHours}) / 이메일 {csEmail} 로 문의해 주세요.', keywords: ['고객센터', '전화', '연락처', '문의', '상담원'] },
+];
+
+export const DEFAULT_FULL_SETTINGS: FullShopSettings = {
+  shop: {
+    name: 'Synergy WorldWide 공식 제품몰',
+    companyName: '',
+    ceo: '',
+    businessNo: '',
+    mailOrderNo: '',
+    healthFoodNo: '',
+    address: '',
+    csPhone: '',
+    csEmail: '',
+    csHours: '평일 10:00~17:00 (점심 12:00~13:00)',
+    privacyOfficer: '',
+  },
+  shipping: {
+    fee: 3000,
+    freeThreshold: 50000,
+    jejuExtraFee: 3000,
+    returnFee: 6000,
+    defaultCourier: 'cj',
+    couriers: DEFAULT_COURIERS,
+    exchangeInfo: '상품 수령 후 7일 이내 교환·반품 접수 가능',
+  },
+  assistant: {
+    greeting: '안녕하세요! 궁금한 제품이나 고민을 입력해 보세요. 예) "피곤할 때 좋은 제품", "프로알지 먹는 방법", "배송비 얼마예요?"',
+    suggestions: ['피곤할 때 좋은 제품', '프로알지 먹는 방법', '눈 건강 제품 추천', '장 건강에 좋은 제품', '배송비는 얼마인가요?'],
+    faqs: DEFAULT_FAQS,
+  },
+  paymentMode: 'mock',
+};
+
+const SEED_KEYWORDS: Record<string, string[]> = {
+  '2': ['프로알지', '아르지닌', 'proargi', '비타민c', '엽산', '원팩', '베스트'],
+  '12': ['프로가드', '시너뮤', '아연', '면역', '원팩'],
+  '94': ['루네아', '홍경천', '여성', '워킹맘', '피로', '스트레스', '야근'],
+  '11': ['트루글로', '루테인', '눈', '활력'],
+  '8': ['엠픽', '전립선', '남성', '참당귀', '황기'],
+  '9': ['파워메토', '쏘팔메토', '전립선', '남성', '잔뇨감', '지구력', '옥타코사놀'],
+  '29': ['유산균', '프로바이오틱스', '배변', '변비', '장'],
+  '10': ['프락토올리고당', 'fos', '프리바이오틱스', '장', '배변'],
+  '18': ['더블번', '가르시니아', '체지방', '다이어트', '탄수화물'],
+  '26': ['오메가3', '오메가', 'epa', 'dha', '혈행', '중성지질'],
+  '28': ['아이플러스', '루테인', '눈', '황반'],
+  '46': ['칼슘', '비타민d', '뼈', '골다공증'],
+  '51': ['비타민d', '햇빛', '뼈'],
+  '13': ['쉐이크', '단백질', '식사대용', '다이어트'],
+  '14': ['쉐이크', '단백질', '식사대용', '초코'],
+  '15': ['쉐이크', '단백질', '식사대용'],
+  '7': ['pdrn', '앰플', '피부결', '스피큘'],
+  '20': ['크림', '보습', '미백', '주름'],
+  'pk1': ['원팩', 'one-pack', '입문', '세트'],
+};
+
+const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function sanitizeDocId(raw: string, prefix = 'p'): string {
+  const clean = String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (clean && ID_PATTERN.test(clean)) return clean;
+  return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const sArr = (v: unknown, maxItems: number, maxLen = 500) =>
+  Array.isArray(v) ? v.map((x) => s(x, maxLen)).filter(Boolean).slice(0, maxItems) : [];
+const num = (v: unknown, min = 0, max = 100000000) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, n));
+};
+
+export function tsToIso(val: unknown): string {
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === 'string') return val;
+  return new Date().toISOString();
+}
+
+export function buildDefaultCatalog(): CatalogItem[] {
+  return getProducts('ko').map((p, i) => {
+    const info = getProductInfo(p.id, p.name, p.category);
+    return {
+      ...info,
+      englishName: info.englishName || EN_NAMES[p.id] || '',
+      id: sanitizeDocId(p.id),
+      name: p.name,
+      price: p.price,
+      category: p.category,
+      imageUrl: p.imageUrl || '',
+      imageStoragePath: '',
+      gallery: [],
+      status: 'active',
+      sortOrder: i + 1,
+      keywords: info.keywords ?? SEED_KEYWORDS[p.id] ?? [],
+    } as CatalogItem;
+  });
+}
+
+/** Build a blueprint-compliant Firestore product document payload (without createdAt/updatedAt). */
+function buildProductFields(input: Partial<CatalogItem>, id: string) {
+  const category = CATEGORIES.includes(input.category as any) ? input.category! : 'Core Nutrition';
+  const legalType = LEGAL_TYPES.includes(input.legalType as any) ? input.legalType! : 'unverified';
+  const status = (['active', 'soldout', 'hidden'] as const).includes(input.status as any)
+    ? input.status!
+    : 'active';
+
+  const ingredients = Array.isArray(input.ingredients)
+    ? input.ingredients
+        .filter((r) => r && s(r.name, 200))
+        .slice(0, 50)
+        .map((r) => ({
+          name: s(r.name, 200),
+          ...(s(r.amount, 100) ? { amount: s(r.amount, 100) } : {}),
+          ...(s(r.note, 300) ? { note: s(r.note, 300) } : {}),
+        }))
+    : [];
+
+  const nutrition = Array.isArray(input.nutrition)
+    ? input.nutrition
+        .filter((r) => r && s(r.name, 100))
+        .slice(0, 50)
+        .map((r) => ({
+          name: s(r.name, 100),
+          amount: s(r.amount, 100),
+          ...(r.pct !== undefined && r.pct !== null && Number.isFinite(Number(r.pct))
+            ? { pct: Number(r.pct) }
+            : {}),
+        }))
+    : [];
+
+  const faq = Array.isArray(input.faq)
+    ? input.faq
+        .filter((r) => r && s(r.q, 300) && s(r.a, 2000))
+        .slice(0, 30)
+        .map((r) => ({ q: s(r.q, 300), a: s(r.a, 2000) }))
+    : [];
+
+  const components = Array.isArray(input.components)
+    ? input.components
+        .filter((r) => r && s(r.name, 200))
+        .slice(0, 30)
+        .map((r) => ({
+          ...(s(r.id, 60) ? { id: s(r.id, 60) } : {}),
+          name: s(r.name, 200),
+          qty: Math.max(1, Math.round(num(r.qty, 1, 999))),
+        }))
+    : [];
+
+  return {
+    id,
+    name: s(input.name, 200) || 'Unnamed Product',
+    englishName: s(input.englishName, 200),
+    price: Math.round(num(input.price, 0, 100000000)),
+    category,
+    legalType,
+    status,
+    sortOrder: Math.round(num(input.sortOrder, 0, 100000)),
+    imageUrl: s(input.imageUrl, 2000),
+    imageStoragePath: s(input.imageStoragePath, 500),
+    gallery: sArr(input.gallery, 20, 2000),
+    badge: s(input.badge, 80),
+    spec: s(input.spec, 300),
+    headline: s(input.headline, 1000),
+    targets: sArr(input.targets, 30, 500),
+    ingredients,
+    claims: sArr(input.claims, 30, 500),
+    features: sArr(input.features, 30, 500),
+    usage: s(input.usage, 2000),
+    nutrition,
+    faq,
+    cautions: sArr(input.cautions, 30, 500),
+    components,
+    crossSell: sArr(input.crossSell, 20, 60),
+    concerns: sArr(input.concerns, 20, 40) as ConcernTag[],
+    keywords: sArr(input.keywords, 50, 80),
+  };
+}
+
+function docToCatalogItem(raw: Record<string, any>): CatalogItem {
+  return {
+    id: String(raw.id || ''),
+    name: String(raw.name || ''),
+    englishName: raw.englishName || undefined,
+    price: Number(raw.price || 0),
+    category: raw.category || 'Core Nutrition',
+    legalType: raw.legalType || 'unverified',
+    status: raw.status || 'active',
+    sortOrder: Number(raw.sortOrder || 0),
+    imageUrl: raw.imageUrl || '',
+    imageStoragePath: raw.imageStoragePath || undefined,
+    gallery: Array.isArray(raw.gallery) ? raw.gallery : [],
+    badge: raw.badge || undefined,
+    spec: raw.spec || undefined,
+    headline: raw.headline || '',
+    targets: Array.isArray(raw.targets) ? raw.targets : [],
+    ingredients: Array.isArray(raw.ingredients) ? raw.ingredients : [],
+    claims: Array.isArray(raw.claims) ? raw.claims : [],
+    features: Array.isArray(raw.features) ? raw.features : [],
+    usage: raw.usage || undefined,
+    nutrition: Array.isArray(raw.nutrition) ? raw.nutrition : [],
+    faq: Array.isArray(raw.faq) ? raw.faq : [],
+    cautions: Array.isArray(raw.cautions) ? raw.cautions : [],
+    components: Array.isArray(raw.components) ? raw.components : [],
+    crossSell: Array.isArray(raw.crossSell) ? raw.crossSell : [],
+    concerns: Array.isArray(raw.concerns) ? raw.concerns : [],
+    keywords: Array.isArray(raw.keywords) ? raw.keywords : [],
+    createdAt: raw.createdAt ? tsToIso(raw.createdAt) : undefined,
+    updatedAt: raw.updatedAt ? tsToIso(raw.updatedAt) : undefined,
+  };
+}
+
+// ── Public Storefront Reads ──
+
+export async function fetchPublicProducts(): Promise<CatalogItem[]> {
+  const path = 'products';
+  try {
+    const q = query(
+      collection(db, path),
+      where('status', 'in', ['active', 'soldout']),
+      limit(250),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => docToCatalogItem({ id: d.id, ...d.data() }))
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+function normalizeShopSettings(data?: Partial<FullShopSettings>): FullShopSettings {
+  if (!data) return DEFAULT_FULL_SETTINGS;
+  return {
+    shop: { ...DEFAULT_FULL_SETTINGS.shop, ...(data.shop ?? {}) },
+    shipping: {
+      ...DEFAULT_FULL_SETTINGS.shipping,
+      ...(data.shipping ?? {}),
+      couriers:
+        Array.isArray(data.shipping?.couriers) && data.shipping.couriers.length > 0
+          ? data.shipping.couriers
+          : DEFAULT_COURIERS,
+    },
+    assistant: {
+      ...DEFAULT_FULL_SETTINGS.assistant,
+      ...(data.assistant ?? {}),
+      faqs: Array.isArray(data.assistant?.faqs) ? data.assistant.faqs : DEFAULT_FAQS,
+      suggestions: Array.isArray(data.assistant?.suggestions)
+        ? data.assistant.suggestions
+        : DEFAULT_FULL_SETTINGS.assistant.suggestions,
+    },
+    paymentMode: data.paymentMode === 'portone' ? 'portone' : 'mock',
+  };
+}
+
+export async function fetchShopSettings(): Promise<FullShopSettings> {
+  const path = 'settings/shop';
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'shop'));
+    if (!snap.exists()) return DEFAULT_FULL_SETTINGS;
+    return normalizeShopSettings(snap.data() as Partial<FullShopSettings>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export function subscribePublicProducts(
+  onData: (items: CatalogItem[]) => void,
+  onError: (err: Error) => void,
+): Unsubscribe {
+  const path = 'products';
+  const q = query(
+    collection(db, path),
+    where('status', 'in', ['active', 'soldout']),
+    limit(250),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => docToCatalogItem({ id: d.id, ...d.data() }))
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+}
+
+export function subscribeShopSettings(
+  onData: (settings: FullShopSettings) => void,
+  onError: (err: Error) => void,
+): Unsubscribe {
+  const path = 'settings/shop';
+  return onSnapshot(
+    doc(db, 'settings', 'shop'),
+    (snap) => {
+      onData(snap.exists() ? normalizeShopSettings(snap.data() as Partial<FullShopSettings>) : DEFAULT_FULL_SETTINGS);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+}
+
+// ── Admin Product Operations ──
+
+export async function fetchAllProductsAdmin(): Promise<CatalogItem[]> {
+  try {
+    const [prodSnap, internalSnap] = await Promise.all([
+      getDocs(query(collection(db, 'products'), limit(250))),
+      getDocs(query(collection(db, 'productInternal'), limit(250))),
+    ]);
+    const internalMap: Record<string, { verify?: string[]; globalMap?: { name: string; note: string } }> = {};
+    internalSnap.docs.forEach((d) => {
+      const data = d.data();
+      internalMap[d.id] = {
+        verify: Array.isArray(data.verify) ? data.verify : [],
+        globalMap: data.globalMap,
+      };
+    });
+    return prodSnap.docs
+      .map((d) => {
+        const base = docToCatalogItem({ id: d.id, ...d.data() });
+        const internal = internalMap[d.id];
+        if (internal) {
+          base.verify = internal.verify;
+          base.globalMap = internal.globalMap;
+        }
+        return base;
+      })
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'products');
+  }
+}
+
+export async function saveProductFirestore(
+  input: Partial<CatalogItem>,
+  isNew: boolean,
+  previous?: { imageUrl?: string; imageStoragePath?: string; gallery?: string[] },
+): Promise<CatalogItem> {
+  const id = sanitizeDocId(input.id || '', 'p');
+  const fields = buildProductFields(input, id);
+  const prodRef = doc(db, 'products', id);
+
+  try {
+    if (isNew) {
+      const existing = await getDoc(prodRef);
+      if (existing.exists()) {
+        throw new Error('이미 존재하는 제품 ID입니다.');
+      }
+      await setDoc(prodRef, {
+        ...fields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const { id: _ignore, ...updateFields } = fields;
+      await updateDoc(prodRef, {
+        ...updateFields,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Store internal admin review notes separately for PII/internal isolation
+    const verify = sArr(input.verify, 30, 500);
+    const hasGlobal = Boolean(s(input.globalMap?.name, 200));
+    const internalPayload: Record<string, unknown> = {
+      productId: id,
+      verify,
+      updatedAt: serverTimestamp(),
+    };
+    if (hasGlobal) {
+      internalPayload.globalMap = {
+        name: s(input.globalMap?.name, 200),
+        note: s(input.globalMap?.note, 1000),
+      };
+    }
+    await setDoc(doc(db, 'productInternal', id), internalPayload);
+
+    // Clean up orphaned Firebase Storage images if replaced or removed during edit
+    if (!isNew && previous) {
+      const cleanup: Promise<void>[] = [];
+      const prevMainTarget = previous.imageStoragePath || previous.imageUrl;
+      if (prevMainTarget && previous.imageUrl !== fields.imageUrl && previous.imageStoragePath !== fields.imageStoragePath) {
+        cleanup.push(deleteStorageImage(prevMainTarget));
+      }
+      const nextGallery = new Set(fields.gallery);
+      (previous.gallery ?? []).forEach((url) => {
+        if (!nextGallery.has(url) && isFirebaseStorageUrl(url)) {
+          cleanup.push(deleteStorageImage(url));
+        }
+      });
+      if (cleanup.length > 0) {
+        await Promise.all(cleanup);
+      }
+    }
+
+    return { ...fields, verify, globalMap: hasGlobal ? (internalPayload.globalMap as { name: string; note: string }) : undefined };
+  } catch (error) {
+    if (error instanceof Error && error.message === '이미 존재하는 제품 ID입니다.') {
+      throw error;
+    }
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, `products/${id}`);
+  }
+}
+
+export async function deleteProductFirestore(
+  id: string,
+  imageStoragePath?: string,
+  extraImageUrls?: string[],
+): Promise<void> {
+  try {
+    const storageTargets = new Set<string>();
+    if (imageStoragePath) storageTargets.add(imageStoragePath);
+    (extraImageUrls ?? []).forEach((url) => {
+      if (isFirebaseStorageUrl(url)) storageTargets.add(url);
+    });
+
+    await Promise.all([
+      deleteDoc(doc(db, 'products', id)),
+      deleteDoc(doc(db, 'productInternal', id)).catch(() => undefined),
+      ...Array.from(storageTargets).map((target) => deleteStorageImage(target)),
+    ]);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `products/${id}`);
+  }
+}
+
+// ── Admin Settings & Meta ──
+
+export async function saveShopSettingsFirestore(next: FullShopSettings): Promise<FullShopSettings> {
+  const path = 'settings/shop';
+  try {
+    const payload = {
+      shop: next.shop,
+      shipping: next.shipping,
+      assistant: next.assistant,
+      paymentMode: next.paymentMode === 'portone' ? 'portone' : 'mock',
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'settings', 'shop'), payload);
+    return next;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export interface CatalogMeta {
+  seeded: boolean;
+  productCount: number;
+  storageMigratedCount: number;
+  updatedAt?: string;
+}
+
+export async function fetchCatalogMeta(): Promise<CatalogMeta | null> {
+  try {
+    const snap = await getDoc(doc(db, 'meta', 'catalog'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      seeded: Boolean(d.seeded),
+      productCount: Number(d.productCount || 0),
+      storageMigratedCount: Number(d.storageMigratedCount || 0),
+      updatedAt: d.updatedAt ? tsToIso(d.updatedAt) : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function updateCatalogMeta(productCount: number, storageMigratedCount: number): Promise<void> {
+  try {
+    await setDoc(doc(db, 'meta', 'catalog'), {
+      seeded: true,
+      productCount,
+      storageMigratedCount,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'meta/catalog');
+  }
+}
+
+// ── Seed Catalog to Firestore & Migrate Images to Firebase Storage ──
+
+export async function seedCatalogToFirestore(
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ count: number; created: number; updated: number }> {
+  const defaults = buildDefaultCatalog();
+  try {
+    const existingSnap = await getDocs(query(collection(db, 'products'), limit(250)));
+    const existingMap = new Map<string, Record<string, any>>();
+    existingSnap.docs.forEach((d) => existingMap.set(d.id, d.data()));
+
+    let created = 0;
+    let updated = 0;
+    const CHUNK = 100;
+
+    for (let i = 0; i < defaults.length; i += CHUNK) {
+      const slice = defaults.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+
+      for (const item of slice) {
+        const existing = existingMap.get(item.id);
+        // Preserve already-migrated Firebase Storage URL if present
+        const keepStorageUrl = existing?.imageUrl && isFirebaseStorageUrl(existing.imageUrl);
+        const fields = buildProductFields(
+          {
+            ...item,
+            imageUrl: keepStorageUrl ? existing.imageUrl : item.imageUrl,
+            imageStoragePath: keepStorageUrl ? (existing.imageStoragePath || '') : '',
+          },
+          item.id,
+        );
+        const prodRef = doc(db, 'products', item.id);
+
+        if (existing) {
+          const { id: _id, ...updateFields } = fields;
+          batch.update(prodRef, {
+            ...updateFields,
+            updatedAt: serverTimestamp(),
+          });
+          updated++;
+        } else {
+          batch.set(prodRef, {
+            ...fields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          created++;
+        }
+
+        const verify = sArr(item.verify, 30, 500);
+        const internalDoc: Record<string, unknown> = {
+          productId: item.id,
+          verify,
+          updatedAt: serverTimestamp(),
+        };
+        if (item.globalMap?.name) {
+          internalDoc.globalMap = {
+            name: s(item.globalMap.name, 200),
+            note: s(item.globalMap.note, 1000),
+          };
+        }
+        batch.set(doc(db, 'productInternal', item.id), internalDoc);
+      }
+
+      await batch.commit();
+      onProgress?.(Math.min(i + slice.length, defaults.length), defaults.length);
+    }
+
+    // Ensure settings/shop exists
+    const settingsSnap = await getDoc(doc(db, 'settings', 'shop'));
+    if (!settingsSnap.exists()) {
+      await saveShopSettingsFirestore(DEFAULT_FULL_SETTINGS);
+    }
+
+    const storageCount = Array.from(existingMap.values()).filter((d) => isFirebaseStorageUrl(d.imageUrl)).length;
+    await updateCatalogMeta(defaults.length, storageCount);
+
+    return { count: defaults.length, created, updated };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'products');
+  }
+}
+
+export interface StorageMigrationProgress {
+  phase?: 'firestore' | 'storage' | 'done';
+  done: number;
+  total: number;
+  migrated: number;
+  skipped: number;
+  failed: number;
+  currentName: string;
+  lastError?: string;
+  totalOriginalBytes?: number;
+  totalCompressedBytes?: number;
+}
+
+export async function migrateProductImagesToStorage(
+  items: CatalogItem[],
+  onProgress: (p: StorageMigrationProgress) => void,
+): Promise<StorageMigrationProgress> {
+  const targets = items.filter((it) => Boolean(it.imageUrl));
+  let done = 0;
+  let migrated = 0;
+  let skipped = 0;
+  let failed = 0;
+  let lastError: string | undefined;
+  let fatalError: Error | null = null;
+  let cursor = 0;
+
+  const emit = (currentName: string, phase: 'storage' | 'done' = 'storage') => {
+    onProgress({ phase, done, total: targets.length, migrated, skipped, failed, currentName, lastError });
+  };
+
+  emit(targets[0]?.name || '준비 중…');
+
+  const CONCURRENCY = 4;
+  const worker = async () => {
+    while (!fatalError) {
+      const idx = cursor++;
+      if (idx >= targets.length) break;
+      const item = targets[idx];
+      emit(item.name);
+
+      if (isFirebaseStorageUrl(item.imageUrl)) {
+        skipped++;
+        done++;
+        emit(item.name);
+        continue;
+      }
+
+      try {
+        const uploaded = await migrateImageUrlToStorage(item.id, item.imageUrl!);
+        await updateDoc(doc(db, 'products', item.id), {
+          imageUrl: uploaded.url,
+          imageStoragePath: uploaded.path,
+          updatedAt: serverTimestamp(),
+        });
+        migrated++;
+      } catch (err) {
+        failed++;
+        lastError = err instanceof Error ? err.message : String(err);
+        if (lastError.includes('Storage') || lastError.includes('권한') || lastError.includes('버킷')) {
+          fatalError = new Error(lastError);
+          done++;
+          emit(item.name);
+          break;
+        }
+      }
+      done++;
+      emit(item.name);
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, targets.length)) }, () => worker()));
+
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  const finalState: StorageMigrationProgress = {
+    phase: 'done',
+    done: targets.length,
+    total: targets.length,
+    migrated,
+    skipped,
+    failed,
+    currentName: '완료',
+    lastError,
+  };
+  await updateCatalogMeta(items.length, migrated + skipped);
+  onProgress(finalState);
+  return finalState;
+}
+
+/** 1-Click All-in-One: Save all product metadata + settings to Firestore AND upload actual image files to Firebase Storage. */
+export async function syncAllCatalogAndImagesToFirebase(
+  onProgress: (p: StorageMigrationProgress) => void,
+): Promise<{
+  seed: { count: number; created: number; updated: number };
+  storage: StorageMigrationProgress;
+}> {
+  const defaults = buildDefaultCatalog();
+  onProgress({
+    phase: 'firestore',
+    done: 0,
+    total: defaults.length,
+    migrated: 0,
+    skipped: 0,
+    failed: 0,
+    currentName: '제품 정보 및 설정 Firestore 저장 중…',
+  });
+
+  const seed = await seedCatalogToFirestore((done, total) => {
+    onProgress({
+      phase: 'firestore',
+      done,
+      total,
+      migrated: 0,
+      skipped: 0,
+      failed: 0,
+      currentName: `Firestore 문서 저장 (${done}/${total})`,
+    });
+  });
+
+  const allProducts = await fetchAllProductsAdmin();
+  const storage = await migrateProductImagesToStorage(allProducts, (p) => {
+    onProgress({ ...p, phase: p.phase ?? 'storage' });
+  });
+
+  return { seed, storage };
+}
+
+/**
+ * Batch re-compresses existing product main images (including already-uploaded Firebase Storage PNG/JPGs)
+ * to lightweight <=600px WebP files, updates Firestore URLs, and cleans up replaced Storage objects.
+ */
+export async function optimizeExistingProductImages(
+  items: CatalogItem[],
+  onProgress: (p: StorageMigrationProgress) => void,
+  options?: { force?: boolean; maxDimension?: number; quality?: number },
+): Promise<StorageMigrationProgress> {
+  const targets = items.filter((it) => Boolean(it.imageUrl));
+  let done = 0;
+  let migrated = 0;
+  let skipped = 0;
+  let failed = 0;
+  let totalOriginalBytes = 0;
+  let totalCompressedBytes = 0;
+  let lastError: string | undefined;
+  let fatalError: Error | null = null;
+  let cursor = 0;
+
+  const emit = (currentName: string, phase: 'storage' | 'done' = 'storage') => {
+    onProgress({
+      phase,
+      done,
+      total: targets.length,
+      migrated,
+      skipped,
+      failed,
+      currentName,
+      lastError,
+      totalOriginalBytes,
+      totalCompressedBytes,
+    });
+  };
+
+  emit(targets[0]?.name || '준비 중…');
+
+  const CONCURRENCY = 4;
+  const worker = async () => {
+    while (!fatalError) {
+      const idx = cursor++;
+      if (idx >= targets.length) break;
+      const item = targets[idx];
+      emit(item.name);
+
+      if (!options?.force && isOptimizedStorageImageUrl(item.imageUrl)) {
+        skipped++;
+        done++;
+        emit(item.name);
+        continue;
+      }
+
+      const oldUrl = item.imageUrl || '';
+      const oldPath = item.imageStoragePath || '';
+
+      try {
+        const uploaded = await migrateImageUrlToStorage(item.id, oldUrl, {
+          forceRecompress: true,
+          maxDimension: options?.maxDimension ?? 600,
+          quality: options?.quality ?? 0.82,
+        });
+        await updateDoc(doc(db, 'products', item.id), {
+          imageUrl: uploaded.url,
+          imageStoragePath: uploaded.path,
+          updatedAt: serverTimestamp(),
+        });
+        totalOriginalBytes += uploaded.originalBytes;
+        totalCompressedBytes += uploaded.compressedBytes;
+
+        // Clean up previous bloated Storage file if path changed
+        if (oldPath && oldPath !== uploaded.path) {
+          await deleteStorageImage(oldPath);
+        } else if (isFirebaseStorageUrl(oldUrl) && oldUrl !== uploaded.url) {
+          await deleteStorageImage(oldUrl);
+        }
+
+        migrated++;
+      } catch (err) {
+        failed++;
+        lastError = err instanceof Error ? err.message : String(err);
+        if (lastError.includes('Storage') || lastError.includes('권한') || lastError.includes('버킷')) {
+          fatalError = new Error(lastError);
+          done++;
+          emit(item.name);
+          break;
+        }
+      }
+      done++;
+      emit(item.name);
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, Math.max(1, targets.length)) }, () => worker()),
+  );
+
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  const finalState: StorageMigrationProgress = {
+    phase: 'done',
+    done: targets.length,
+    total: targets.length,
+    migrated,
+    skipped,
+    failed,
+    currentName: '완료',
+    lastError,
+    totalOriginalBytes,
+    totalCompressedBytes,
+  };
+  await updateCatalogMeta(items.length, migrated + skipped);
+  onProgress(finalState);
+  return finalState;
+}
+
+// ── Orders (Customer & Admin) ──
+
+function docToOrder(raw: Record<string, any>, couriers: Courier[] = DEFAULT_COURIERS): OrderRecord {
+  const shipment = raw.shipment;
+  let trackingUrl = '';
+  if (shipment?.courier && shipment?.trackingNo) {
+    const found = couriers.find((c) => c.code === shipment.courier);
+    if (found) trackingUrl = found.trackingUrl.replace('{no}', encodeURIComponent(shipment.trackingNo));
+  }
+  return {
+    orderId: String(raw.orderId || ''),
+    userId: String(raw.userId || ''),
+    orderName: String(raw.orderName || ''),
+    items: Array.isArray(raw.items) ? raw.items : [],
+    subtotal: Number(raw.subtotal || 0),
+    shipping: Number(raw.shipping || 0),
+    totalAmount: Number(raw.totalAmount || 0),
+    currency: 'KRW',
+    payMethod: raw.payMethod || 'CARD',
+    customer: raw.customer || { name: '', phone: '', email: '' },
+    shippingAddress: raw.shippingAddress || { zip: '', address1: '', address2: '', memo: '' },
+    status: raw.status || 'READY',
+    mode: raw.mode === 'portone' ? 'portone' : 'mock',
+    pgTxId: raw.pgTxId || undefined,
+    shipment: shipment || undefined,
+    trackingUrl,
+    history: Array.isArray(raw.history) ? raw.history : [],
+    adminMemo: raw.adminMemo || undefined,
+    cancel: raw.cancel || undefined,
+    paidAt: raw.paidAt || undefined,
+    createdAt: tsToIso(raw.createdAt),
+    updatedAt: tsToIso(raw.updatedAt),
+  };
+}
+
+export async function createOrderFirestore(params: {
+  orderId: string;
+  userId: string;
+  orderName: string;
+  items: { id: string; name: string; unitPrice: number; qty: number }[];
+  subtotal: number;
+  shipping: number;
+  totalAmount: number;
+  payMethod: OrderRecord['payMethod'];
+  customer: { name: string; phone: string; email: string };
+  shippingAddress: { zip: string; address1: string; address2: string; memo: string };
+  status: 'READY' | 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED';
+  mode: 'portone' | 'mock';
+  pgTxId?: string;
+  paidAt?: string;
+}): Promise<OrderRecord> {
+  const id = sanitizeDocId(params.orderId, 'ord');
+  const nowIso = new Date().toISOString();
+  const history = [
+    {
+      at: nowIso,
+      status: params.status,
+      note: params.status === 'PAID' ? '주문 및 결제 완료' : '주문 생성',
+      by: 'customer' as const,
+    },
+  ];
+
+  const payload: Record<string, unknown> = {
+    orderId: id,
+    userId: params.userId,
+    orderName: s(params.orderName, 300),
+    items: params.items.slice(0, 50),
+    subtotal: Math.round(num(params.subtotal, 0, 1000000000)),
+    shipping: Math.round(num(params.shipping, 0, 10000000)),
+    totalAmount: Math.round(num(params.totalAmount, 0, 1000000000)),
+    currency: 'KRW',
+    payMethod: params.payMethod,
+    customer: {
+      name: s(params.customer.name, 100),
+      phone: s(params.customer.phone, 30),
+      email: s(params.customer.email, 200),
+    },
+    shippingAddress: {
+      zip: s(params.shippingAddress.zip, 20),
+      address1: s(params.shippingAddress.address1, 300),
+      address2: s(params.shippingAddress.address2, 300),
+      memo: s(params.shippingAddress.memo, 300),
+    },
+    status: params.status,
+    mode: params.mode,
+    history,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.pgTxId) payload.pgTxId = s(params.pgTxId, 200);
+  if (params.paidAt) payload.paidAt = s(params.paidAt, 60);
+
+  try {
+    await setDoc(doc(db, 'orders', id), payload);
+    return docToOrder({ ...payload, createdAt: nowIso, updatedAt: nowIso });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `orders/${id}`);
+  }
+}
+
+export async function finalizeCustomerOrderFirestore(
+  orderId: string,
+  status: 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED' | 'FAILED' | 'CANCELLED',
+  note: string,
+  pgTxId?: string,
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    const snap = await getDoc(doc(db, 'orders', orderId));
+    if (!snap.exists()) return;
+    const prev = snap.data();
+    const nowIso = new Date().toISOString();
+    const history = [...(Array.isArray(prev.history) ? prev.history : []), { at: nowIso, status, note, by: 'system' }].slice(-50);
+    const patch: Record<string, unknown> = {
+      status,
+      history,
+      updatedAt: serverTimestamp(),
+    };
+    if (pgTxId) patch.pgTxId = s(pgTxId, 200);
+    if (status === 'PAID') patch.paidAt = nowIso;
+    await updateDoc(doc(db, 'orders', orderId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchMyOrdersFirestore(uid: string, couriers?: Courier[]): Promise<OrderRecord[]> {
+  const path = 'orders';
+  try {
+    const q = query(collection(db, path), where('userId', '==', uid), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => docToOrder(d.data(), couriers))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAllOrdersAdmin(couriers?: Courier[]): Promise<OrderRecord[]> {
+  const path = 'orders';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(200)));
+    return snap.docs
+      .map((d) => docToOrder(d.data(), couriers))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateOrderAdminFirestore(
+  orderId: string,
+  patch: {
+    status?: OrderStatus;
+    adminMemo?: string;
+    note?: string;
+    shipment?: { courier: string; trackingNo: string };
+    cancel?: { reason: string };
+  },
+): Promise<OrderRecord> {
+  const path = `orders/${orderId}`;
+  try {
+    const refDoc = doc(db, 'orders', orderId);
+    const snap = await getDoc(refDoc);
+    if (!snap.exists()) throw new Error('주문을 찾을 수 없습니다.');
+    const cur = docToOrder(snap.data());
+    const nowIso = new Date().toISOString();
+
+    const nextHistory = [...cur.history];
+    let nextStatus: OrderStatus = cur.status;
+    let nextShipment = cur.shipment ? { ...cur.shipment } : undefined;
+    let nextCancel = cur.cancel;
+
+    if (patch.shipment) {
+      const courier = s(patch.shipment.courier, 50);
+      const trackingNo = s(patch.shipment.trackingNo, 60).replace(/\s/g, '');
+      nextShipment = {
+        ...(nextShipment ?? { courier: '', trackingNo: '' }),
+        courier,
+        trackingNo,
+      };
+      if (courier && trackingNo && ['PAID', 'PREPARING'].includes(cur.status) && !patch.status) {
+        nextShipment.shippedAt = nextShipment.shippedAt || nowIso;
+        nextStatus = 'SHIPPED';
+        nextHistory.push({ at: nowIso, status: 'SHIPPED', note: `송장 등록 ${trackingNo}`, by: 'admin' });
+      }
+    }
+
+    if (patch.cancel) {
+      const reason = s(patch.cancel.reason, 300) || '관리자 취소';
+      nextCancel = { reason, at: nowIso, amount: cur.totalAmount };
+      nextStatus = 'CANCELLED';
+      nextHistory.push({ at: nowIso, status: 'CANCELLED', note: reason, by: 'admin' });
+    } else if (patch.status && patch.status !== nextStatus) {
+      nextStatus = patch.status;
+      if (nextStatus === 'SHIPPED' && nextShipment && !nextShipment.shippedAt) nextShipment.shippedAt = nowIso;
+      if (nextStatus === 'DELIVERED' && nextShipment) nextShipment.deliveredAt = nowIso;
+      nextHistory.push({ at: nowIso, status: nextStatus, note: s(patch.note, 200) || undefined, by: 'admin' });
+    }
+
+    const updateBody: Record<string, unknown> = {
+      status: nextStatus,
+      history: nextHistory.slice(-50),
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof patch.adminMemo === 'string') updateBody.adminMemo = s(patch.adminMemo, 2000);
+    if (nextShipment) updateBody.shipment = nextShipment;
+    if (nextCancel) updateBody.cancel = nextCancel;
+
+    await updateDoc(refDoc, updateBody);
+    return {
+      ...cur,
+      status: nextStatus,
+      history: nextHistory,
+      adminMemo: typeof patch.adminMemo === 'string' ? s(patch.adminMemo, 2000) : cur.adminMemo,
+      shipment: nextShipment,
+      cancel: nextCancel,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message === '주문을 찾을 수 없습니다.') throw error;
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function bulkShipOrdersAdminFirestore(
+  items: { orderId: string; courier: string; trackingNo: string }[],
+): Promise<{ updated: number; orderIds: string[] }> {
+  const done: string[] = [];
+  for (const it of items) {
+    const trackingNo = it.trackingNo.replace(/\s/g, '');
+    if (!it.orderId || !it.courier || !trackingNo) continue;
+    await updateOrderAdminFirestore(it.orderId, {
+      shipment: { courier: it.courier, trackingNo },
+    });
+    done.push(it.orderId);
+  }
+  return { updated: done.length, orderIds: done };
+}
+
+// ── Admin Users List (Admin-Only) ──
+
+export async function fetchUsersCountAdmin(): Promise<number> {
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(200)));
+    return snap.size;
+  } catch {
+    return 0;
+  }
+}

@@ -1,0 +1,203 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated shopper profile, saved shipping details, and synced shopping cart (PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "shippingAddress": { "type": "object", "description": "Default shipping address map (zip, address1, address2, memo)" },
+        "cart": { "type": "array", "description": "Synced cart items (max 50 entries of { id, qty })" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Trusted administrator role document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Public storefront product catalog item with Firebase Storage image URLs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "englishName": { "type": "string", "maxLength": 200 },
+        "price": { "type": "number" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Core Nutrition",
+            "Fitness",
+            "Skincare & Beauty",
+            "Weight Management",
+            "Microbiome",
+            "L'amara",
+            "Package",
+            "Accessories"
+          ]
+        },
+        "legalType": {
+          "type": "string",
+          "enum": ["health", "food", "functionalCosmetic", "cosmetic", "package", "accessory", "unverified"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "soldout", "hidden"]
+        },
+        "sortOrder": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 2000 },
+        "imageStoragePath": { "type": "string", "maxLength": 500 },
+        "gallery": { "type": "array", "description": "Additional detail images (max 20 URLs)" },
+        "badge": { "type": "string", "maxLength": 80 },
+        "spec": { "type": "string", "maxLength": 300 },
+        "headline": { "type": "string", "maxLength": 1000 },
+        "targets": { "type": "array", "description": "Recommended target descriptions (max 30)" },
+        "ingredients": { "type": "array", "description": "Key ingredient items (max 50)" },
+        "claims": { "type": "array", "description": "Approved claims or features (max 30)" },
+        "features": { "type": "array", "description": "Additional features (max 30)" },
+        "usage": { "type": "string", "maxLength": 2000 },
+        "nutrition": { "type": "array", "description": "Nutrition facts (max 50)" },
+        "faq": { "type": "array", "description": "Product FAQ items (max 30)" },
+        "cautions": { "type": "array", "description": "Precautions (max 30)" },
+        "components": { "type": "array", "description": "Package components (max 30)" },
+        "crossSell": { "type": "array", "description": "Recommended paired product IDs (max 20)" },
+        "concerns": { "type": "array", "description": "Health concern tags (max 20)" },
+        "keywords": { "type": "array", "description": "Search keywords (max 50)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "price", "category", "legalType", "status", "sortOrder", "imageUrl", "headline", "targets", "ingredients", "claims", "createdAt", "updatedAt"]
+    },
+    "ProductInternal": {
+      "title": "ProductInternal",
+      "description": "Admin-only internal review notes and global mapping isolated from public catalog.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "verify": { "type": "array", "description": "Pre-launch verification notes (max 30)" },
+        "globalMap": { "type": "object", "description": "Global EU equivalent reference" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "verify", "updatedAt"]
+    },
+    "ShopSetting": {
+      "title": "ShopSetting",
+      "description": "Public storefront configuration (company info, shipping policy, couriers, assistant FAQs).",
+      "type": "object",
+      "properties": {
+        "shop": { "type": "object" },
+        "shipping": { "type": "object" },
+        "assistant": { "type": "object" },
+        "paymentMode": { "type": "string", "enum": ["portone", "mock"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shop", "shipping", "assistant", "paymentMode", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order record containing PII and fulfillment state.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderName": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "items": { "type": "array", "description": "Line items (1..50)" },
+        "subtotal": { "type": "number" },
+        "shipping": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["KRW"] },
+        "payMethod": { "type": "string", "enum": ["CARD", "EASY_PAY", "TRANSFER", "VIRTUAL_ACCOUNT"] },
+        "customer": { "type": "object" },
+        "shippingAddress": { "type": "object" },
+        "status": {
+          "type": "string",
+          "enum": ["READY", "VIRTUAL_ACCOUNT_ISSUED", "PAID", "PREPARING", "SHIPPED", "DELIVERED", "CANCELLED", "FAILED"]
+        },
+        "mode": { "type": "string", "enum": ["portone", "mock"] },
+        "pgTxId": { "type": "string", "maxLength": 200 },
+        "shipment": { "type": "object" },
+        "history": { "type": "array", "description": "Status history (max 50)" },
+        "adminMemo": { "type": "string", "maxLength": 2000 },
+        "cancel": { "type": "object" },
+        "paidAt": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderId",
+        "userId",
+        "orderName",
+        "items",
+        "subtotal",
+        "shipping",
+        "totalAmount",
+        "currency",
+        "payMethod",
+        "customer",
+        "shippingAddress",
+        "status",
+        "mode",
+        "history",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CatalogMeta": {
+      "title": "CatalogMeta",
+      "description": "Catalog synchronization metadata sentinel document.",
+      "type": "object",
+      "properties": {
+        "seeded": { "type": "boolean" },
+        "productCount": { "type": "number" },
+        "storageMigratedCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["seeded", "productCount", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user profiles, saved shipping addresses, and synced carts."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Authorized administrator registry."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Public storefront product catalog and Firebase Storage image references."
+    },
+    "/productInternal/{productId}": {
+      "schema": { "$ref": "#/entities/ProductInternal" },
+      "description": "Admin-only internal review notes for products."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ShopSetting" },
+      "description": "Storefront public configuration (settings/shop)."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders isolated by userId and accessible to admins."
+    },
+    "/meta/{docId}": {
+      "schema": { "$ref": "#/entities/CatalogMeta" },
+      "description": "Catalog seed and Storage migration status sentinel."
+    }
+  }
+}

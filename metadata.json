@@ -1,0 +1,6 @@
+{
+  "name": "Synergy Worldwide",
+  "description": "Product catalog and personalized AI health consultant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

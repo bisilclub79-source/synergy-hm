@@ -1,0 +1,515 @@
+import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+
+export type Lang = 'ko' | 'en' | 'zh' | 'ja' | 'es';
+
+export const LANGS: { code: Lang; label: string; short: string; aiName: string }[] = [
+  { code: 'ko', label: '한국어', short: 'KO', aiName: 'Korean' },
+  { code: 'en', label: 'English', short: 'EN', aiName: 'English' },
+  { code: 'zh', label: '中文', short: 'ZH', aiName: 'Simplified Chinese' },
+  { code: 'ja', label: '日本語', short: 'JA', aiName: 'Japanese' },
+  { code: 'es', label: 'Español', short: 'ES', aiName: 'Spanish' },
+];
+
+const ko = {
+  header: {
+    allProducts: '전체 제품',
+    packages: '제품 패키지',
+    lamara: '라마라',
+    health: '건강기능식품',
+    cart: '장바구니',
+    search: '제품 검색',
+    orderLookup: '주문조회',
+  },
+  sidebar: {
+    catalogTitle: '제품 카탈로그',
+    catalogSub: '시너지 공식 제품',
+    categories: '카테고리',
+    productsAndPacks: '제품 및 패키지',
+  },
+  app: {
+    count: (n: number) => `${n}개 제품`,
+    concernTitle: '고민별 추천',
+    all: '전체',
+    searchPlaceholder: '제품명으로 검색',
+    noResults: '검색 결과가 없습니다.',
+    footer: '시너지월드와이드코리아(주) 제품 정보 기반 · 표시 가격은 참고가입니다.',
+  },
+  card: {
+    priceUnknown: '가격 미확인',
+    addToCart: '담기',
+    retail: '소비자가',
+    soldOut1m: '1분 완판',
+    soldOut: '품절',
+  },
+  detail: {
+    back: '목록으로',
+    internalToggle: '검수 메모 표시 (내부용)',
+    priceRef: '소비자가 (참고)',
+    packageSumRef: '구성품 단품 합계 (참고)',
+    spec: '규격',
+    labelCheck: '라벨 확인',
+    itemsCount: (n: number) => `${n}종 구성`,
+    quantity: '수량',
+    total: '총 상품금액',
+    addToCart: '장바구니',
+    buyNow: '바로구매',
+    notForSale: '가격 확정 후 판매 예정',
+    priceNote: '※ 표시 가격은 참고가이며, 본사 공식 소비자가·회원가와 다를 수 있습니다.',
+    forYou: '이런 분께 추천합니다',
+    components: '패키지 구성품',
+    componentsOf: (label: string) => `${label} 구성품`,
+    otherGroup: '기타 · 유형 확인 필요',
+    noFunction: '기능성 없음 · 건강기능식품 아님',
+    unitUnknown: '단가 미확인',
+    sumRef: '구성품 단품 소비자가 합계(참고)',
+    plusUnknown: ' + 미확인 품목',
+    ingredientsHealth: '핵심 원료 및 함량',
+    ingredients: '핵심 성분',
+    nutritionPct: '1일 영양성분 기준치 대비',
+    nutrition: '영양 정보',
+    nutritionNote: '※ 1일 영양성분 기준치에 대한 비율(%). 공식 라벨 표시사항 기준.',
+    claimsHealth: '식약처 인정 기능성',
+    claimsFuncCos: '기능성 및 제품 특징',
+    claimsPackage: '패키지 포인트',
+    features: '제품 특징',
+    usageIntake: '섭취 방법',
+    usageCosmetic: '사용 방법',
+    faq: '자주 묻는 질문',
+    pairWith: '함께 구성하면 좋은 제품',
+    whySynergy: '50년 허브·영양 과학이 만든 신뢰',
+    noticeIntake: '섭취 시 주의사항',
+    noticeCosmetic: '사용 시 주의사항',
+    internalTitle: '오픈 전 검수 항목 · 고객 비노출',
+    globalMap: '글로벌(EU) 대응 품목',
+    translating: '번역 중…',
+    translationUnavailable: '자동 번역을 사용할 수 없어 원문(한국어)으로 표시합니다. (서버에 GEMINI_API_KEY 설정 필요)',
+    machineTranslated: 'AI 자동 번역된 내용입니다. 정확한 정보는 한국어 원문을 기준으로 합니다.',
+  },
+  legal: {
+    health: '건강기능식품',
+    food: '일반식품',
+    functionalCosmetic: '기능성화장품',
+    cosmetic: '화장품',
+    package: '혼합 패키지',
+    accessory: '판매보조용품',
+    unverified: '라벨 확인 필요',
+  },
+  boundary: {
+    health: ['건강기능식품', '본 상세페이지의 기능성 문구는 식품의약품안전처 인정(고시) 기능성 원문 기준으로 작성되었습니다. 게시 전 한국건강기능식품협회 표시·광고 사전 자율심의를 통과해야 합니다.'],
+    food: ['일반식품 · 건강기능식품 아님', '본 제품은 건강기능식품이 아닌 일반식품입니다. 원재료·맛·섭취 편의성·영양성분 중심으로 안내하며, 기능성·질병 관련 표현을 사용하지 않습니다.'],
+    functionalCosmetic: ['기능성화장품', '식품의약품안전처 심사(보고)를 거친 기능성화장품입니다. 기능성 문구는 심사받은 효능·효과 범위 내에서만 표기합니다.'],
+    cosmetic: ['화장품', '「화장품 표시·광고 관리 지침」(2026.11.30 개정) 기준으로 작성되었습니다. 원료 함량은 완제품 기준 단위로 표기하며, 의학적·신체 개선 표현을 사용하지 않습니다.'],
+    package: ['혼합 패키지 · 법적 구분선 적용', '건강기능식품과 일반식품이 함께 구성된 세트입니다. 아래 구성품별 법적 유형을 반드시 확인하세요. 일반식품 구성품에는 기능성이 없습니다.'],
+    accessory: ['판매보조용품', '시너지 제품 이용 편의를 위한 보조용품입니다.'],
+    unverified: ['라벨 확인 필요', '마스터 가이드에 수록되지 않은 품목입니다. 법적 유형과 허용 표현이 확정되기 전까지 기능성 문구를 노출하지 않습니다.'],
+  },
+  concerns: {
+    fatigue: '여성 스트레스·피로',
+    men: '남성 전립선·활력',
+    eye: '눈 건강',
+    diet: '체중·식단 관리',
+    skin: '탄력·보습 홈케어',
+    gut: '장 건강',
+    bone: '뼈 건강',
+    antioxidant: '항산화·면역',
+    energy: '일상 활력·에너지',
+    body: '헤어·바디케어',
+  },
+  trust: [
+    ['50년+', '네이처스선샤인 업력', '1972년 설립된 세계 최초 허브 캡슐화 기업과 2000년 결합한 허브·영양 과학 기반'],
+    ['R&D', '휴즈 연구혁신센터', '과학자·연구원·의료 전문가가 원료의 정체성·순도를 검증하고 독자 포뮬러를 개발'],
+    ['600+', '품질관리 테스트', '원료 산지 실사부터 완제품 출하까지 600여 가지 이상 품질관리 테스트 (본사 공식 설명)'],
+    ['NSF · GMP', '첨단 제조시설', '2002년 개소, NSF 인증 보유 및 우수제조관리기준(GMP) 준수'],
+    ['2024', '식약처장 표창', '제23회 식품안전의 날 식품의약품안전처장 표창 수상 (시너지월드와이드코리아)'],
+    ['ISMS', '국내 법인 공신력', 'ISMS 인증 · KDSA 회원사 · 직접판매공제조합(MACCO) 가입 · 초록우산 19년 후원'],
+  ] as [string, string, string][],
+  categoryNames: {
+    'Core Nutrition': '코어 뉴트리션',
+    'Fitness': '피트니스',
+    'Skincare & Beauty': '스킨케어 & 뷰티',
+    'Weight Management': '체중 관리',
+    'Microbiome': '마이크로바이옴',
+    "L'amara": '라마라',
+    'Accessories': '판매보조용품',
+    'All Products': '전체 제품',
+    'Package': '제품 패키지',
+  },
+  cart: {
+    title: '장바구니',
+    empty: '장바구니가 비어 있습니다.',
+    continue: '쇼핑 계속하기',
+    subtotal: '상품금액',
+    shipping: '배송비',
+    free: '무료',
+    freeShippingNote: (n: string) => `${n} 이상 구매 시 무료배송`,
+    total: '결제 예정금액',
+    checkout: '주문하기',
+    remove: '삭제',
+    added: '장바구니에 담았습니다.',
+    viewCart: '장바구니 보기',
+  },
+  checkout: {
+    title: '주문/결제',
+    summary: '주문 상품',
+    orderer: '주문자 정보',
+    name: '이름',
+    phone: '휴대폰 번호',
+    email: '이메일',
+    shippingInfo: '배송지 정보',
+    zip: '우편번호',
+    address1: '주소',
+    address2: '상세주소',
+    memo: '배송 메모 (선택)',
+    payMethod: '결제 수단',
+    methods: { CARD: '신용·체크카드', EASY_PAY: '간편결제', TRANSFER: '실시간 계좌이체', VIRTUAL_ACCOUNT: '가상계좌' },
+    agree: '주문 내용을 확인하였으며, 결제 진행 및 개인정보 수집·이용에 동의합니다. (필수)',
+    pay: (n: string) => `${n} 결제하기`,
+    processing: '결제 처리 중…',
+    testMode: '테스트 모드',
+    testModeDesc: '포트원(PortOne) 키가 설정되지 않아 실제 결제 없이 주문 흐름만 시뮬레이션합니다.',
+    required: '필수 항목을 모두 입력하고 약관에 동의해 주세요.',
+    successTitle: '주문이 완료되었습니다',
+    orderNo: '주문번호',
+    paidAmount: '결제금액',
+    failTitle: '결제에 실패했습니다',
+    close: '닫기',
+    retry: '다시 시도',
+  },
+  chat: {
+    title: '제품 검색',
+    greeting: '안녕하세요! 궁금한 제품이나 고민을 입력해 보세요.',
+    placeholder: '예) 피곤할 때 좋은 제품, 프로알지 먹는 법',
+    recommended: '관련 제품',
+    view: '자세히 보기',
+    error: '요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+    suggestions: '이렇게 물어보세요',
+    reset: '처음으로',
+  },
+  lookup: {
+    title: '주문조회', orderNo: '주문번호', phone: '주문 시 입력한 휴대폰 번호', submit: '조회하기',
+    courier: '택배사', trackingNo: '송장번호', track: '배송 추적', notShipped: '아직 출고 전입니다.',
+    orderDate: '주문일', amount: '결제금액', items: '주문상품', status: '주문상태',
+  },
+  orderStatus: {
+    READY: '결제대기', VIRTUAL_ACCOUNT_ISSUED: '입금대기', PAID: '결제완료', PREPARING: '배송준비중',
+    SHIPPED: '배송중', DELIVERED: '배송완료', CANCELLED: '취소/환불', FAILED: '결제실패',
+  },
+  footer: {
+    company: '상호', ceo: '대표', businessNo: '사업자등록번호', mailOrderNo: '통신판매업 신고',
+    healthFoodNo: '건강기능식품 판매업 신고', address: '주소', cs: '고객센터', privacy: '개인정보보호책임자',
+  },
+};
+
+export type Dict = typeof ko;
+
+const en: Dict = {
+  header: { allProducts: 'All Products', packages: 'Packages', lamara: "l'amara", health: 'Supplements', cart: 'Cart', search: 'Search', orderLookup: 'Order Status' },
+  sidebar: { catalogTitle: 'Product Catalog', catalogSub: 'Official Synergy Products', categories: 'Categories', productsAndPacks: 'Products & Packages' },
+  app: {
+    count: (n) => `${n} products`,
+    concernTitle: 'Shop by Concern',
+    all: 'All',
+    searchPlaceholder: 'Search products',
+    noResults: 'No products found.',
+    footer: 'Based on Synergy WorldWide Korea product information · Prices shown are for reference only.',
+  },
+  card: { priceUnknown: 'Price TBA', addToCart: 'Add', retail: 'Retail', soldOut1m: 'Sold out in 1 min', soldOut: 'Sold out' },
+  detail: {
+    back: 'Back to list',
+    internalToggle: 'Show review notes (internal)',
+    priceRef: 'Retail price (reference)',
+    packageSumRef: 'Sum of components (reference)',
+    spec: 'Size',
+    labelCheck: 'See label',
+    itemsCount: (n) => `${n} items`,
+    quantity: 'Quantity',
+    total: 'Total',
+    addToCart: 'Add to Cart',
+    buyNow: 'Buy Now',
+    notForSale: 'Available once price is confirmed',
+    priceNote: '※ Prices shown are for reference and may differ from official retail/member prices.',
+    forYou: 'Recommended for',
+    components: 'Package Contents',
+    componentsOf: (label) => `${label} items`,
+    otherGroup: 'Other · type to be confirmed',
+    noFunction: 'No functional claims · not a health functional food',
+    unitUnknown: 'Unit price TBA',
+    sumRef: 'Sum of component retail prices (reference)',
+    plusUnknown: ' + items TBA',
+    ingredientsHealth: 'Key Ingredients & Amounts',
+    ingredients: 'Key Ingredients',
+    nutritionPct: '% of Daily Value',
+    nutrition: 'Nutrition',
+    nutritionNote: '※ Percentage of the Korean daily nutrient reference value, per official label.',
+    claimsHealth: 'MFDS-Approved Functions',
+    claimsFuncCos: 'Functions & Features',
+    claimsPackage: 'Package Highlights',
+    features: 'Features',
+    usageIntake: 'How to Take',
+    usageCosmetic: 'How to Use',
+    faq: 'FAQ',
+    pairWith: 'Pairs Well With',
+    whySynergy: 'Trust Built on 50 Years of Herbal Science',
+    noticeIntake: 'Precautions',
+    noticeCosmetic: 'Precautions for Use',
+    internalTitle: 'Pre-launch review items · hidden from customers',
+    globalMap: 'Global (EU) equivalent',
+    translating: 'Translating…',
+    translationUnavailable: 'Automatic translation is unavailable, so the original Korean text is shown. (Set GEMINI_API_KEY on the server.)',
+    machineTranslated: 'This content was translated by AI. The Korean original prevails.',
+  },
+  legal: { health: 'Health Functional Food', food: 'General Food', functionalCosmetic: 'Functional Cosmetic', cosmetic: 'Cosmetic', package: 'Mixed Package', accessory: 'Accessory', unverified: 'Label check needed' },
+  boundary: {
+    health: ['Health Functional Food', 'Functional claims on this page follow the wording approved by Korea\'s Ministry of Food and Drug Safety (MFDS). Advertising must pass KHSA pre-review before publication.'],
+    food: ['General Food · Not a health functional food', 'This product is a general food, not a health functional food. It is described by ingredients, taste, convenience and nutrition facts only—no functional or disease-related claims.'],
+    functionalCosmetic: ['Functional Cosmetic', 'A functional cosmetic reviewed (or reported) by the MFDS. Functional claims are limited to the reviewed efficacy.'],
+    cosmetic: ['Cosmetic', 'Written according to the MFDS cosmetics labeling & advertising guidelines (revised Nov 30, 2026). No medical or body-altering claims.'],
+    package: ['Mixed Package · legal boundary applied', 'This set combines health functional foods and general foods. Please check the legal type of each item below. General food items carry no functional claims.'],
+    accessory: ['Accessory', 'An accessory for using Synergy products.'],
+    unverified: ['Label check needed', 'Not included in the master guide. Functional claims are hidden until the legal type and permitted wording are confirmed.'],
+  },
+  concerns: { fatigue: 'Women\'s stress & fatigue', men: 'Men\'s prostate & vitality', eye: 'Eye health', diet: 'Weight & diet', skin: 'Firming & hydration', gut: 'Gut health', bone: 'Bone health', antioxidant: 'Antioxidant & immunity', energy: 'Daily energy', body: 'Hair & body care' },
+  trust: [
+    ['50+ yrs', "Nature's Sunshine heritage", 'Herbal & nutrition science from the world\'s first herb-encapsulation company (est. 1972), joined in 2000'],
+    ['R&D', 'Hughes Center for Research & Innovation', 'Scientists and health professionals verify ingredient identity and purity and develop proprietary formulas'],
+    ['600+', 'Quality tests', 'Over 600 quality-control tests from farm audits to finished goods (official company statement)'],
+    ['NSF · GMP', 'Advanced manufacturing', 'Opened in 2002, NSF-certified and GMP-compliant'],
+    ['2024', 'MFDS Commissioner\'s Award', 'Awarded on the 23rd Food Safety Day (Synergy WorldWide Korea)'],
+    ['ISMS', 'Korean entity credentials', 'ISMS certified · KDSA member · MACCO member · 19 years supporting ChildFund Korea'],
+  ],
+  categoryNames: { 'Core Nutrition': 'Core Nutrition', 'Fitness': 'Fitness', 'Skincare & Beauty': 'Skincare & Beauty', 'Weight Management': 'Weight Management', 'Microbiome': 'Microbiome', "L'amara": "l'amara", 'Accessories': 'Accessories', 'All Products': 'All Products', 'Package': 'Packages' },
+  cart: {
+    title: 'Shopping Cart', empty: 'Your cart is empty.', continue: 'Continue shopping', subtotal: 'Subtotal', shipping: 'Shipping', free: 'Free',
+    freeShippingNote: (n) => `Free shipping on orders over ${n}`, total: 'Estimated total', checkout: 'Checkout', remove: 'Remove', added: 'Added to cart.', viewCart: 'View cart',
+  },
+  checkout: {
+    title: 'Checkout', summary: 'Order items', orderer: 'Customer', name: 'Name', phone: 'Mobile number', email: 'Email', shippingInfo: 'Shipping address',
+    zip: 'Postal code', address1: 'Address', address2: 'Address line 2', memo: 'Delivery note (optional)', payMethod: 'Payment method',
+    methods: { CARD: 'Credit/Debit card', EASY_PAY: 'Easy pay', TRANSFER: 'Bank transfer', VIRTUAL_ACCOUNT: 'Virtual account' },
+    agree: 'I have reviewed my order and agree to the payment and the collection/use of personal information. (Required)',
+    pay: (n) => `Pay ${n}`, processing: 'Processing payment…', testMode: 'Test mode',
+    testModeDesc: 'PortOne keys are not configured, so the order flow is simulated without a real payment.',
+    required: 'Please fill in all required fields and accept the terms.', successTitle: 'Your order is complete', orderNo: 'Order number', paidAmount: 'Amount paid',
+    failTitle: 'Payment failed', close: 'Close', retry: 'Try again',
+  },
+  chat: {
+    title: 'Product Search', greeting: 'Hello! Type a product or concern you are curious about.',
+    placeholder: 'e.g. products for fatigue, how to take ProArgi', recommended: 'Related products', view: 'View details', error: 'Sorry, something went wrong. Please try again.',
+    suggestions: 'Try asking', reset: 'Start over',
+  },
+  lookup: {
+    title: 'Order Status', orderNo: 'Order number', phone: 'Mobile number used for the order', submit: 'Look up',
+    courier: 'Courier', trackingNo: 'Tracking number', track: 'Track package', notShipped: 'Not shipped yet.',
+    orderDate: 'Order date', amount: 'Amount', items: 'Items', status: 'Status',
+  },
+  orderStatus: { READY: 'Awaiting payment', VIRTUAL_ACCOUNT_ISSUED: 'Awaiting deposit', PAID: 'Paid', PREPARING: 'Preparing', SHIPPED: 'Shipped', DELIVERED: 'Delivered', CANCELLED: 'Cancelled/Refunded', FAILED: 'Payment failed' },
+  footer: { company: 'Company', ceo: 'CEO', businessNo: 'Business reg. no.', mailOrderNo: 'Mail-order reg.', healthFoodNo: 'Health food sales reg.', address: 'Address', cs: 'Customer service', privacy: 'Privacy officer' },
+};
+
+const zh: Dict = {
+  header: { allProducts: '全部产品', packages: '产品套装', lamara: "l'amara", health: '保健食品', cart: '购物车', search: '搜索', orderLookup: '订单查询' },
+  sidebar: { catalogTitle: '产品目录', catalogSub: 'Synergy 官方产品', categories: '分类', productsAndPacks: '产品与套装' },
+  app: {
+    count: (n) => `共 ${n} 款产品`, concernTitle: '按需求推荐', all: '全部', searchPlaceholder: '搜索产品名称', noResults: '没有找到相关产品。',
+    footer: '基于 Synergy WorldWide Korea 产品信息 · 所示价格仅供参考。',
+  },
+  card: { priceUnknown: '价格待定', addToCart: '加入', retail: '零售价', soldOut1m: '1分钟售罄', soldOut: '售罄' },
+  detail: {
+    back: '返回列表', internalToggle: '显示审核备注（内部）', priceRef: '零售价（参考）', packageSumRef: '单品合计（参考）', spec: '规格', labelCheck: '请见标签',
+    itemsCount: (n) => `共 ${n} 种`, quantity: '数量', total: '商品总额', addToCart: '加入购物车', buyNow: '立即购买', notForSale: '价格确认后开售',
+    priceNote: '※ 所示价格仅供参考，可能与官方零售价/会员价不同。', forYou: '推荐人群', components: '套装内容', componentsOf: (label) => `${label}`,
+    otherGroup: '其他 · 类型待确认', noFunction: '无功能性声明 · 非保健食品', unitUnknown: '单价待定', sumRef: '单品零售价合计（参考）', plusUnknown: ' + 待定商品',
+    ingredientsHealth: '核心原料与含量', ingredients: '核心成分', nutritionPct: '占每日营养素参考值', nutrition: '营养信息', nutritionNote: '※ 占韩国每日营养素参考值的比例（%），以官方标签为准。',
+    claimsHealth: '韩国食药处认可的功能', claimsFuncCos: '功能与特点', claimsPackage: '套装亮点', features: '产品特点', usageIntake: '食用方法', usageCosmetic: '使用方法',
+    faq: '常见问题', pairWith: '推荐搭配', whySynergy: '50年草本营养科学铸就的信赖', noticeIntake: '食用注意事项', noticeCosmetic: '使用注意事项',
+    internalTitle: '上线前审核事项 · 不对顾客展示', globalMap: '全球（欧盟）对应产品', translating: '翻译中…',
+    translationUnavailable: '无法使用自动翻译，显示韩文原文。（需在服务器设置 GEMINI_API_KEY）', machineTranslated: '本内容由AI自动翻译，准确信息以韩文原文为准。',
+  },
+  legal: { health: '保健功能食品', food: '普通食品', functionalCosmetic: '功能性化妆品', cosmetic: '化妆品', package: '混合套装', accessory: '辅助用品', unverified: '需确认标签' },
+  boundary: {
+    health: ['保健功能食品', '本页面的功能性描述以韩国食品药品安全处认可（公告）的功能原文为准。发布前须通过韩国保健功能食品协会的广告事前自律审议。'],
+    food: ['普通食品 · 非保健功能食品', '本产品为普通食品，非保健功能食品。仅介绍原料、口味、便利性和营养成分，不使用功能性或疾病相关表述。'],
+    functionalCosmetic: ['功能性化妆品', '经韩国食品药品安全处审查（报告）的功能性化妆品。功能描述仅限于审查通过的功效范围。'],
+    cosmetic: ['化妆品', '依据《化妆品标示·广告管理指南》（2026.11.30 修订）撰写。不使用医学或改变身体的表述。'],
+    package: ['混合套装 · 适用法律区分', '本套装同时包含保健功能食品和普通食品。请确认下方各组成品的法律类型。普通食品不具有功能性。'],
+    accessory: ['辅助用品', '方便使用 Synergy 产品的辅助用品。'],
+    unverified: ['需确认标签', '未收录于主数据指南的产品。在确认法律类型和允许表述之前，不展示功能性描述。'],
+  },
+  concerns: { fatigue: '女性压力·疲劳', men: '男性前列腺·活力', eye: '眼部健康', diet: '体重·饮食管理', skin: '紧致·保湿护理', gut: '肠道健康', bone: '骨骼健康', antioxidant: '抗氧化·免疫', energy: '日常活力', body: '头发·身体护理' },
+  trust: [
+    ['50年+', "Nature's Sunshine 传承", '与1972年成立的全球首家草本胶囊化企业于2000年结合的草本营养科学基础'],
+    ['R&D', '休斯研究创新中心', '科学家与医疗专家验证原料的真实性与纯度，并开发独家配方'],
+    ['600+', '品质检测', '从原料产地审核到成品出厂，600多项品质管理检测（公司官方说明）'],
+    ['NSF · GMP', '先进生产设施', '2002年启用，获NSF认证并遵循GMP'],
+    ['2024', '食药处长表彰', '第23届食品安全日获韩国食品药品安全处长表彰（Synergy WorldWide Korea）'],
+    ['ISMS', '韩国法人公信力', 'ISMS认证 · KDSA会员 · MACCO会员 · 连续19年支持绿伞儿童基金会'],
+  ],
+  categoryNames: { 'Core Nutrition': '核心营养', 'Fitness': '健身', 'Skincare & Beauty': '护肤与美容', 'Weight Management': '体重管理', 'Microbiome': '微生物组', "L'amara": "l'amara", 'Accessories': '辅助用品', 'All Products': '全部产品', 'Package': '产品套装' },
+  cart: {
+    title: '购物车', empty: '购物车是空的。', continue: '继续购物', subtotal: '商品金额', shipping: '运费', free: '免运费',
+    freeShippingNote: (n) => `满 ${n} 免运费`, total: '应付金额', checkout: '去结算', remove: '删除', added: '已加入购物车。', viewCart: '查看购物车',
+  },
+  checkout: {
+    title: '订单/支付', summary: '订购商品', orderer: '订购人信息', name: '姓名', phone: '手机号码', email: '电子邮箱', shippingInfo: '收货地址',
+    zip: '邮政编码', address1: '地址', address2: '详细地址', memo: '配送备注（选填）', payMethod: '支付方式',
+    methods: { CARD: '信用卡/借记卡', EASY_PAY: '快捷支付', TRANSFER: '实时转账', VIRTUAL_ACCOUNT: '虚拟账户' },
+    agree: '我已确认订单内容，并同意进行支付及个人信息的收集与使用。（必选）',
+    pay: (n) => `支付 ${n}`, processing: '支付处理中…', testMode: '测试模式', testModeDesc: '尚未设置 PortOne 密钥，仅模拟订单流程，不进行实际支付。',
+    required: '请填写所有必填项并同意条款。', successTitle: '订单已完成', orderNo: '订单号', paidAmount: '支付金额', failTitle: '支付失败', close: '关闭', retry: '重试',
+  },
+  chat: { title: '产品搜索', greeting: '您好！请输入您想了解的产品或困扰。', placeholder: '例：缓解疲劳的产品、ProArgi 食用方法', recommended: '相关产品', view: '查看详情', error: '无法处理请求，请稍后再试。', suggestions: '可以这样问', reset: '重新开始' },
+  lookup: { title: '订单查询', orderNo: '订单号', phone: '下单时填写的手机号', submit: '查询', courier: '快递公司', trackingNo: '运单号', track: '物流跟踪', notShipped: '尚未发货。', orderDate: '下单日期', amount: '支付金额', items: '订购商品', status: '订单状态' },
+  orderStatus: { READY: '待支付', VIRTUAL_ACCOUNT_ISSUED: '待入账', PAID: '已支付', PREPARING: '备货中', SHIPPED: '配送中', DELIVERED: '已送达', CANCELLED: '已取消/退款', FAILED: '支付失败' },
+  footer: { company: '公司名称', ceo: '代表', businessNo: '营业执照号', mailOrderNo: '邮购业申报', healthFoodNo: '保健食品销售申报', address: '地址', cs: '客服中心', privacy: '个人信息保护负责人' },
+};
+
+const ja: Dict = {
+  header: { allProducts: '全製品', packages: '製品パッケージ', lamara: "l'amara", health: '健康機能食品', cart: 'カート', search: '検索', orderLookup: '注文照会' },
+  sidebar: { catalogTitle: '製品カタログ', catalogSub: 'シナジー公式製品', categories: 'カテゴリー', productsAndPacks: '製品・パッケージ' },
+  app: {
+    count: (n) => `${n}件の製品`, concernTitle: 'お悩み別おすすめ', all: 'すべて', searchPlaceholder: '製品名で検索', noResults: '該当する製品がありません。',
+    footer: 'シナジーワールドワイドコリア製品情報に基づく · 表示価格は参考価格です。',
+  },
+  card: { priceUnknown: '価格未定', addToCart: '追加', retail: '希望小売価格', soldOut1m: '1分で完売', soldOut: '売り切れ' },
+  detail: {
+    back: '一覧へ戻る', internalToggle: '検収メモを表示（社内用）', priceRef: '希望小売価格（参考）', packageSumRef: '構成品単品合計（参考）', spec: '規格', labelCheck: 'ラベル参照',
+    itemsCount: (n) => `${n}種構成`, quantity: '数量', total: '商品合計', addToCart: 'カートに入れる', buyNow: '今すぐ購入', notForSale: '価格確定後に販売予定',
+    priceNote: '※ 表示価格は参考価格であり、公式の小売価格・会員価格と異なる場合があります。', forYou: 'こんな方におすすめ', components: 'パッケージ構成品', componentsOf: (label) => `${label}`,
+    otherGroup: 'その他 · 区分確認中', noFunction: '機能性表示なし · 健康機能食品ではありません', unitUnknown: '単価未定', sumRef: '構成品単品価格の合計（参考）', plusUnknown: ' + 未定品目',
+    ingredientsHealth: '主要原料と含有量', ingredients: '主要成分', nutritionPct: '1日栄養成分基準値に対する割合', nutrition: '栄養情報', nutritionNote: '※ 韓国の1日栄養成分基準値に対する割合（%）。公式ラベル表示に基づく。',
+    claimsHealth: '韓国食薬処認定の機能性', claimsFuncCos: '機能性と特長', claimsPackage: 'パッケージのポイント', features: '製品の特長', usageIntake: '召し上がり方', usageCosmetic: '使用方法',
+    faq: 'よくある質問', pairWith: '一緒におすすめの製品', whySynergy: '50年のハーブ・栄養科学が築いた信頼', noticeIntake: '摂取上の注意', noticeCosmetic: '使用上の注意',
+    internalTitle: 'オープン前の検収項目 · お客様には非表示', globalMap: 'グローバル（EU）対応製品', translating: '翻訳中…',
+    translationUnavailable: '自動翻訳が利用できないため、原文（韓国語）を表示しています。（サーバーに GEMINI_API_KEY の設定が必要）', machineTranslated: 'AIによる自動翻訳です。正確な情報は韓国語の原文を基準とします。',
+  },
+  legal: { health: '健康機能食品', food: '一般食品', functionalCosmetic: '機能性化粧品', cosmetic: '化粧品', package: '混合パッケージ', accessory: '販売補助用品', unverified: 'ラベル確認要' },
+  boundary: {
+    health: ['健康機能食品', '本ページの機能性表示は、韓国食品医薬品安全処が認定（告示）した機能性の原文に基づいています。掲載前に韓国健康機能食品協会の広告事前自主審議を通過する必要があります。'],
+    food: ['一般食品 · 健康機能食品ではありません', '本製品は健康機能食品ではなく一般食品です。原材料・味・手軽さ・栄養成分を中心にご案内し、機能性や疾病に関する表現は使用しません。'],
+    functionalCosmetic: ['機能性化粧品', '韓国食品医薬品安全処の審査（報告）を経た機能性化粧品です。機能性表示は審査された効能・効果の範囲内に限ります。'],
+    cosmetic: ['化粧品', '「化粧品表示・広告管理指針」（2026.11.30改正）に基づいて作成しています。医学的・身体改善の表現は使用しません。'],
+    package: ['混合パッケージ · 法的区分を適用', '健康機能食品と一般食品を組み合わせたセットです。下記の構成品ごとの法的区分を必ずご確認ください。一般食品の構成品に機能性はありません。'],
+    accessory: ['販売補助用品', 'シナジー製品をより便利に使うための補助用品です。'],
+    unverified: ['ラベル確認要', 'マスターガイドに未収録の製品です。法的区分と許容表現が確定するまで機能性表示は行いません。'],
+  },
+  concerns: { fatigue: '女性のストレス・疲労', men: '男性の前立腺・活力', eye: '目の健康', diet: '体重・食事管理', skin: 'ハリ・保湿ケア', gut: '腸の健康', bone: '骨の健康', antioxidant: '抗酸化・免疫', energy: '毎日の活力', body: 'ヘア・ボディケア' },
+  trust: [
+    ['50年+', "ネイチャーズサンシャインの歴史", '1972年創業の世界初ハーブカプセル化企業と2000年に統合したハーブ・栄養科学の基盤'],
+    ['R&D', 'ヒューズ研究革新センター', '科学者・研究者・医療専門家が原料の同一性・純度を検証し、独自フォーミュラを開発'],
+    ['600+', '品質管理テスト', '原料産地の監査から完成品出荷まで600項目以上の品質管理テスト（公式説明）'],
+    ['NSF · GMP', '先進の製造施設', '2002年開設、NSF認証取得およびGMP準拠'],
+    ['2024', '食薬処長表彰', '第23回食品安全の日 食品医薬品安全処長表彰を受賞（シナジーワールドワイドコリア）'],
+    ['ISMS', '韓国法人の信頼性', 'ISMS認証 · KDSA会員 · MACCO加入 · 緑の傘こども財団を19年支援'],
+  ],
+  categoryNames: { 'Core Nutrition': 'コアニュートリション', 'Fitness': 'フィットネス', 'Skincare & Beauty': 'スキンケア & ビューティー', 'Weight Management': 'ウェイト管理', 'Microbiome': 'マイクロバイオーム', "L'amara": "l'amara", 'Accessories': '販売補助用品', 'All Products': '全製品', 'Package': '製品パッケージ' },
+  cart: {
+    title: 'ショッピングカート', empty: 'カートに商品がありません。', continue: '買い物を続ける', subtotal: '商品金額', shipping: '送料', free: '無料',
+    freeShippingNote: (n) => `${n}以上のご購入で送料無料`, total: 'お支払い予定金額', checkout: '注文する', remove: '削除', added: 'カートに追加しました。', viewCart: 'カートを見る',
+  },
+  checkout: {
+    title: 'ご注文・お支払い', summary: 'ご注文商品', orderer: 'ご注文者情報', name: 'お名前', phone: '携帯電話番号', email: 'メールアドレス', shippingInfo: 'お届け先',
+    zip: '郵便番号', address1: '住所', address2: '建物名・部屋番号', memo: '配送メモ（任意）', payMethod: 'お支払い方法',
+    methods: { CARD: 'クレジット・デビットカード', EASY_PAY: '簡単決済', TRANSFER: 'リアルタイム口座振替', VIRTUAL_ACCOUNT: '仮想口座' },
+    agree: '注文内容を確認し、決済および個人情報の収集・利用に同意します。（必須）',
+    pay: (n) => `${n} を支払う`, processing: '決済処理中…', testMode: 'テストモード', testModeDesc: 'PortOneのキーが未設定のため、実際の決済は行わず注文フローのみをシミュレーションします。',
+    required: '必須項目をすべて入力し、規約に同意してください。', successTitle: 'ご注文が完了しました', orderNo: '注文番号', paidAmount: 'お支払い金額', failTitle: '決済に失敗しました', close: '閉じる', retry: '再試行',
+  },
+  chat: { title: '製品検索', greeting: 'こんにちは！気になる製品やお悩みを入力してください。', placeholder: '例）疲れにおすすめの製品、ProArgiの飲み方', recommended: '関連製品', view: '詳しく見る', error: 'リクエストを処理できませんでした。しばらくしてから再度お試しください。', suggestions: 'こんな風に質問できます', reset: '最初から' },
+  lookup: { title: '注文照会', orderNo: '注文番号', phone: '注文時の携帯電話番号', submit: '照会する', courier: '配送業者', trackingNo: '送り状番号', track: '配送状況を確認', notShipped: 'まだ出荷前です。', orderDate: '注文日', amount: 'お支払い金額', items: '注文商品', status: '注文状況' },
+  orderStatus: { READY: '支払い待ち', VIRTUAL_ACCOUNT_ISSUED: '入金待ち', PAID: '支払い完了', PREPARING: '発送準備中', SHIPPED: '配送中', DELIVERED: '配達完了', CANCELLED: 'キャンセル/返金', FAILED: '支払い失敗' },
+  footer: { company: '商号', ceo: '代表', businessNo: '事業者登録番号', mailOrderNo: '通信販売業申告', healthFoodNo: '健康機能食品販売業申告', address: '住所', cs: 'カスタマーセンター', privacy: '個人情報保護責任者' },
+};
+
+const es: Dict = {
+  header: { allProducts: 'Todos los productos', packages: 'Paquetes', lamara: "l'amara", health: 'Suplementos', cart: 'Carrito', search: 'Buscar', orderLookup: 'Mis pedidos' },
+  sidebar: { catalogTitle: 'Catálogo', catalogSub: 'Productos oficiales Synergy', categories: 'Categorías', productsAndPacks: 'Productos y paquetes' },
+  app: {
+    count: (n) => `${n} productos`, concernTitle: 'Recomendados por necesidad', all: 'Todos', searchPlaceholder: 'Buscar productos', noResults: 'No se encontraron productos.',
+    footer: 'Basado en la información de productos de Synergy WorldWide Korea · Los precios son solo de referencia.',
+  },
+  card: { priceUnknown: 'Precio por confirmar', addToCart: 'Añadir', retail: 'Precio', soldOut1m: 'Agotado en 1 min', soldOut: 'Agotado' },
+  detail: {
+    back: 'Volver a la lista', internalToggle: 'Mostrar notas de revisión (interno)', priceRef: 'Precio de venta (referencia)', packageSumRef: 'Suma de componentes (referencia)', spec: 'Formato', labelCheck: 'Ver etiqueta',
+    itemsCount: (n) => `${n} artículos`, quantity: 'Cantidad', total: 'Total', addToCart: 'Añadir al carrito', buyNow: 'Comprar ahora', notForSale: 'Disponible cuando se confirme el precio',
+    priceNote: '※ Los precios son de referencia y pueden diferir de los precios oficiales de venta o de socio.', forYou: 'Recomendado para', components: 'Contenido del paquete', componentsOf: (label) => `${label}`,
+    otherGroup: 'Otros · tipo por confirmar', noFunction: 'Sin declaraciones funcionales · no es alimento funcional', unitUnknown: 'Precio unitario por confirmar', sumRef: 'Suma de precios individuales (referencia)', plusUnknown: ' + artículos por confirmar',
+    ingredientsHealth: 'Ingredientes clave y cantidades', ingredients: 'Ingredientes clave', nutritionPct: '% del valor diario', nutrition: 'Información nutricional', nutritionNote: '※ Porcentaje del valor diario de referencia de Corea, según la etiqueta oficial.',
+    claimsHealth: 'Funciones aprobadas por el MFDS', claimsFuncCos: 'Funciones y características', claimsPackage: 'Puntos destacados', features: 'Características', usageIntake: 'Modo de consumo', usageCosmetic: 'Modo de uso',
+    faq: 'Preguntas frecuentes', pairWith: 'Combina bien con', whySynergy: 'Confianza basada en 50 años de ciencia herbal', noticeIntake: 'Precauciones', noticeCosmetic: 'Precauciones de uso',
+    internalTitle: 'Revisión previa al lanzamiento · oculto a clientes', globalMap: 'Equivalente global (UE)', translating: 'Traduciendo…',
+    translationUnavailable: 'La traducción automática no está disponible; se muestra el texto original en coreano. (Configure GEMINI_API_KEY en el servidor.)', machineTranslated: 'Contenido traducido por IA. Prevalece el original en coreano.',
+  },
+  legal: { health: 'Alimento funcional', food: 'Alimento general', functionalCosmetic: 'Cosmético funcional', cosmetic: 'Cosmético', package: 'Paquete mixto', accessory: 'Accesorio', unverified: 'Revisar etiqueta' },
+  boundary: {
+    health: ['Alimento funcional para la salud', 'Las declaraciones funcionales de esta página siguen el texto aprobado por el Ministerio de Seguridad de Alimentos y Medicamentos de Corea (MFDS). La publicidad debe superar la revisión previa de la asociación KHSA.'],
+    food: ['Alimento general · no es alimento funcional', 'Este producto es un alimento general, no un alimento funcional. Se describe solo por ingredientes, sabor, comodidad y datos nutricionales, sin declaraciones funcionales ni relacionadas con enfermedades.'],
+    functionalCosmetic: ['Cosmético funcional', 'Cosmético funcional revisado (o notificado) por el MFDS. Las declaraciones se limitan a la eficacia revisada.'],
+    cosmetic: ['Cosmético', 'Redactado conforme a las directrices de etiquetado y publicidad de cosméticos del MFDS (revisadas el 30/11/2026). Sin declaraciones médicas ni de modificación corporal.'],
+    package: ['Paquete mixto · separación legal aplicada', 'Este set combina alimentos funcionales y alimentos generales. Consulte el tipo legal de cada artículo. Los alimentos generales no tienen funciones declaradas.'],
+    accessory: ['Accesorio', 'Accesorio para usar los productos Synergy.'],
+    unverified: ['Revisar etiqueta', 'No incluido en la guía maestra. Las declaraciones funcionales se ocultan hasta confirmar el tipo legal y el texto permitido.'],
+  },
+  concerns: { fatigue: 'Estrés y fatiga femenina', men: 'Próstata y vitalidad masculina', eye: 'Salud ocular', diet: 'Peso y dieta', skin: 'Firmeza e hidratación', gut: 'Salud intestinal', bone: 'Salud ósea', antioxidant: 'Antioxidante e inmunidad', energy: 'Energía diaria', body: 'Cabello y cuerpo' },
+  trust: [
+    ['50+ años', "Herencia Nature's Sunshine", 'Ciencia herbal y nutricional de la primera empresa del mundo en encapsular hierbas (fundada en 1972), unida en 2000'],
+    ['I+D', 'Hughes Center for Research & Innovation', 'Científicos y profesionales de la salud verifican la identidad y pureza de los ingredientes y desarrollan fórmulas propias'],
+    ['600+', 'Pruebas de calidad', 'Más de 600 controles de calidad desde la auditoría en origen hasta el producto final (declaración oficial)'],
+    ['NSF · GMP', 'Fabricación avanzada', 'Inaugurada en 2002, certificada por NSF y conforme a GMP'],
+    ['2024', 'Premio del MFDS', 'Reconocimiento del Comisionado del MFDS en el 23.º Día de la Seguridad Alimentaria (Synergy WorldWide Korea)'],
+    ['ISMS', 'Credenciales en Corea', 'Certificación ISMS · miembro de KDSA y MACCO · 19 años apoyando a ChildFund Korea'],
+  ],
+  categoryNames: { 'Core Nutrition': 'Nutrición esencial', 'Fitness': 'Fitness', 'Skincare & Beauty': 'Cuidado de la piel', 'Weight Management': 'Control de peso', 'Microbiome': 'Microbioma', "L'amara": "l'amara", 'Accessories': 'Accesorios', 'All Products': 'Todos los productos', 'Package': 'Paquetes' },
+  cart: {
+    title: 'Carrito', empty: 'Tu carrito está vacío.', continue: 'Seguir comprando', subtotal: 'Subtotal', shipping: 'Envío', free: 'Gratis',
+    freeShippingNote: (n) => `Envío gratis a partir de ${n}`, total: 'Total estimado', checkout: 'Realizar pedido', remove: 'Eliminar', added: 'Añadido al carrito.', viewCart: 'Ver carrito',
+  },
+  checkout: {
+    title: 'Pago', summary: 'Artículos del pedido', orderer: 'Datos del cliente', name: 'Nombre', phone: 'Teléfono móvil', email: 'Correo electrónico', shippingInfo: 'Dirección de envío',
+    zip: 'Código postal', address1: 'Dirección', address2: 'Piso / puerta', memo: 'Nota de entrega (opcional)', payMethod: 'Método de pago',
+    methods: { CARD: 'Tarjeta de crédito/débito', EASY_PAY: 'Pago rápido', TRANSFER: 'Transferencia bancaria', VIRTUAL_ACCOUNT: 'Cuenta virtual' },
+    agree: 'He revisado mi pedido y acepto el pago y la recogida/uso de datos personales. (Obligatorio)',
+    pay: (n) => `Pagar ${n}`, processing: 'Procesando pago…', testMode: 'Modo de prueba', testModeDesc: 'Las claves de PortOne no están configuradas; el pedido se simula sin un pago real.',
+    required: 'Complete todos los campos obligatorios y acepte las condiciones.', successTitle: 'Pedido completado', orderNo: 'Número de pedido', paidAmount: 'Importe pagado', failTitle: 'El pago ha fallado', close: 'Cerrar', retry: 'Reintentar',
+  },
+  chat: { title: 'Buscar productos', greeting: '¡Hola! Escribe el producto o la necesidad que te interesa.', placeholder: 'p. ej. productos para la fatiga, cómo tomar ProArgi', recommended: 'Productos relacionados', view: 'Ver detalles', error: 'No se pudo procesar la solicitud. Inténtalo de nuevo.', suggestions: 'Prueba a preguntar', reset: 'Empezar de nuevo' },
+  lookup: { title: 'Mis pedidos', orderNo: 'Número de pedido', phone: 'Móvil usado en el pedido', submit: 'Consultar', courier: 'Transportista', trackingNo: 'Número de seguimiento', track: 'Seguir envío', notShipped: 'Aún no enviado.', orderDate: 'Fecha', amount: 'Importe', items: 'Artículos', status: 'Estado' },
+  orderStatus: { READY: 'Pendiente de pago', VIRTUAL_ACCOUNT_ISSUED: 'Pendiente de depósito', PAID: 'Pagado', PREPARING: 'En preparación', SHIPPED: 'Enviado', DELIVERED: 'Entregado', CANCELLED: 'Cancelado/Reembolsado', FAILED: 'Pago fallido' },
+  footer: { company: 'Empresa', ceo: 'Representante', businessNo: 'N.º registro', mailOrderNo: 'Registro de venta a distancia', healthFoodNo: 'Registro de venta de alimentos funcionales', address: 'Dirección', cs: 'Atención al cliente', privacy: 'Responsable de privacidad' },
+};
+
+export const dict: Record<Lang, Dict> = { ko, en, zh, ja, es };
+
+interface I18nContextType {
+  lang: Lang;
+  setLang: (lang: Lang) => void;
+  t: Dict;
+}
+
+const I18nContext = createContext<I18nContextType | null>(null);
+const STORAGE_KEY = 'synergy.lang';
+
+const initialLang = (): Lang => {
+  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+  return LANGS.some(l => l.code === saved) ? (saved as Lang) : 'ko';
+};
+
+export function I18nProvider({ children }: { children: ReactNode }) {
+  const [lang, setLang] = useState<Lang>(initialLang);
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, lang);
+    document.documentElement.lang = lang;
+  }, [lang]);
+  return (
+    <I18nContext.Provider value={{ lang, setLang, t: dict[lang] }}>
+      {children}
+    </I18nContext.Provider>
+  );
+}
+
+export function useI18n() {
+  const context = useContext(I18nContext);
+  if (!context) throw new Error('useI18n must be used within I18nProvider');
+  return context;
+}
+
+export const formatKRW = (n: number) => `₩${n.toLocaleString('ko-KR')}`;
