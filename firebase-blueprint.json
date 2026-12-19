@@ -97,13 +97,14 @@
     },
     "ShopSetting": {
       "title": "ShopSetting",
-      "description": "Public storefront configuration (company info, shipping policy, couriers, assistant FAQs).",
+      "description": "Public storefront configuration (company info, shipping policy, couriers, assistant FAQs, public PortOne client IDs).",
       "type": "object",
       "properties": {
         "shop": { "type": "object" },
         "shipping": { "type": "object" },
         "assistant": { "type": "object" },
         "paymentMode": { "type": "string", "enum": ["portone", "mock"] },
+        "portonePublic": { "type": "object", "description": "Public PortOne V2 client SDK identifiers (storeId and channelKeys only; never secrets)" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["shop", "shipping", "assistant", "paymentMode", "updatedAt"]

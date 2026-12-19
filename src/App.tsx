@@ -22,6 +22,7 @@ import { useI18n } from './i18n';
 import { useCart } from './cart';
 import { useCatalog } from './store/catalog';
 import { CONCERN_ORDER } from './catalog';
+import { useAuth } from './lib/auth';
 import { handlePaymentRedirect, PaymentResult } from './lib/payment';
 
 export default function App() {
@@ -33,14 +34,45 @@ export default function App() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [redirectResult, setRedirectResult] = useState<PaymentResult | null>(null);
+  const redirectHandledRef = useRef(false);
   const catalogSectionRef = useRef<HTMLDivElement>(null);
   const { t } = useI18n();
   const cart = useCart();
+  const { authReady, user } = useAuth();
+  const userUid = user?.uid ?? '';
+  const cartRef = useRef(cart);
+  cartRef.current = cart;
   const { products, infoMap, config, loading, isEmpty } = useCatalog();
 
   useEffect(() => {
-    handlePaymentRedirect().then(r => r && setRedirectResult(r));
-  }, []);
+    if (!authReady || redirectHandledRef.current) return;
+    if (!new URLSearchParams(window.location.search).has('payment_redirect')) return;
+    redirectHandledRef.current = true;
+
+    if (!userUid) {
+      window.history.replaceState(null, '', window.location.pathname);
+      setRedirectResult({
+        ok: false,
+        message: '결제 확인을 위해 Google 로그인 후 상단 "주문조회"에서 주문 상태를 확인해 주세요.',
+      });
+      return;
+    }
+
+    handlePaymentRedirect().then((r) => {
+      if (!r) return;
+      if (r.ok) {
+        try {
+          if (sessionStorage.getItem('synergy_checkout_source') === 'cart') {
+            cartRef.current.clear();
+          }
+          sessionStorage.removeItem('synergy_checkout_source');
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      setRedirectResult(r);
+    });
+  }, [authReady, userUid]);
 
   useEffect(() => {
     if (!toast) return;

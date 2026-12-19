@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -14,7 +14,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from './firebase';
-import { tsToIso } from './firestoreStore';
+import { syncServerPortOnePublicToFirestore, tsToIso } from './firestoreStore';
 import type { ShippingAddress, UserProfile } from '../types';
 
 interface AuthContextType {
@@ -46,6 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const portOneSyncedRef = useRef(false);
 
   const loadUserAndRole = useCallback(async (u: User) => {
     const userPath = `users/${u.uid}`;
@@ -108,6 +109,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     if (isBootstrapped) {
       setIsAdmin(true);
+      if (!portOneSyncedRef.current) {
+        portOneSyncedRef.current = true;
+        syncServerPortOnePublicToFirestore().catch(() => undefined);
+      }
       // Ensure admins/{uid} doc exists for registry visibility
       try {
         const adminRef = doc(db, 'admins', u.uid);
@@ -129,7 +134,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (u.emailVerified) {
       try {
         const adminSnap = await getDoc(doc(db, 'admins', u.uid));
-        setIsAdmin(adminSnap.exists());
+        const adminOk = adminSnap.exists();
+        setIsAdmin(adminOk);
+        if (adminOk && !portOneSyncedRef.current) {
+          portOneSyncedRef.current = true;
+          syncServerPortOnePublicToFirestore().catch(() => undefined);
+        }
       } catch {
         setIsAdmin(false);
       }

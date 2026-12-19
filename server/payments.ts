@@ -30,9 +30,11 @@ async function fetchPortOnePayment(paymentId: string) {
 
 /** PortOne 결제 취소 (전액/부분) */
 export async function cancelPortOnePayment(paymentId: string, reason: string, amount?: number) {
+  const { apiSecret } = getPortOne();
+  if (!apiSecret) throw new Error('PortOne V2 API Secret이 설정되지 않았습니다.');
   const res = await fetch(`${PORTONE_API}/payments/${encodeURIComponent(paymentId)}/cancel`, {
     method: 'POST',
-    headers: { Authorization: `PortOne ${getPortOne().apiSecret}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `PortOne ${apiSecret}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(amount ? { reason, amount } : { reason }),
   });
   if (!res.ok) throw new Error(`PortOne 취소 실패 ${res.status}: ${await res.text()}`);
@@ -41,8 +43,12 @@ export async function cancelPortOnePayment(paymentId: string, reason: string, am
 
 /** PortOne API Secret 유효성 확인 (존재하지 않는 결제 조회 → 404면 인증 성공) */
 export async function testPortOneSecret() {
+  const { apiSecret } = getPortOne();
+  if (!apiSecret) {
+    return { ok: false, message: 'V2 API Secret이 설정되지 않았습니다. Secrets 또는 입력란을 확인하세요.' };
+  }
   const res = await fetch(`${PORTONE_API}/payments/connection-test-${Date.now()}`, {
-    headers: { Authorization: `PortOne ${getPortOne().apiSecret}` },
+    headers: { Authorization: `PortOne ${apiSecret}` },
   });
   if (res.status === 401 || res.status === 403) return { ok: false, message: `인증 실패 (${res.status}) — V2 API Secret을 확인하세요.` };
   return { ok: true, message: `인증 성공 (응답 ${res.status})` };
@@ -91,7 +97,7 @@ export function registerPaymentRoutes(app: Express) {
   app.get('/api/payments/config', (_req, res) => {
     const p = getPortOne();
     res.json(
-      p.live
+      p.clientLive
         ? {
             mode: 'portone',
             storeId: p.storeId,
@@ -129,7 +135,8 @@ export function registerPaymentRoutes(app: Express) {
       const shippingFee = calcShippingFee(subtotal, s.zip);
       const now = new Date().toISOString();
       const first = orderItems[0].name;
-      const live = getPortOne().live;
+      const p = getPortOne();
+      const live = p.clientLive;
       const order: Order = {
         orderId: `ord-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
         orderName: orderItems.length > 1 ? `${first} 외 ${orderItems.length - 1}건` : first,
@@ -149,7 +156,6 @@ export function registerPaymentRoutes(app: Express) {
       };
       await orderStore.save(order);
 
-      const p = getPortOne();
       res.json({
         orderId: order.orderId,
         orderName: order.orderName,

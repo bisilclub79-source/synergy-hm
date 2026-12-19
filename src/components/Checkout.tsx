@@ -74,13 +74,27 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   const resolved = useMemo(() => resolveLines(cart.checkoutLines ?? [], products), [cart.checkoutLines, products]);
   const sum = summarize(resolved, shopConfig.shipping, form.zip);
 
+  const fallbackStoreId = shopConfig.portonePublic?.storeId || '';
+  const fallbackChannelKey = shopConfig.portonePublic?.channelKey || '';
+  const fallbackTossKey = shopConfig.portonePublic?.tossChannelKey || '';
+  const fallbackPaycoKey = shopConfig.portonePublic?.paycoChannelKey || '';
+
   useEffect(() => {
     if (open) {
-      getPaymentConfig().then(setConfig);
+      const pub =
+        fallbackStoreId && fallbackChannelKey
+          ? {
+              storeId: fallbackStoreId,
+              channelKey: fallbackChannelKey,
+              ...(fallbackTossKey ? { tossChannelKey: fallbackTossKey } : {}),
+              ...(fallbackPaycoKey ? { paycoChannelKey: fallbackPaycoKey } : {}),
+            }
+          : undefined;
+      getPaymentConfig(pub).then(setConfig);
       setResult(null);
       setError('');
     }
-  }, [open]);
+  }, [open, fallbackStoreId, fallbackChannelKey, fallbackTossKey, fallbackPaycoKey]);
 
   // Auto-fill form from Firebase user profile when opening Checkout or signing in
   useEffect(() => {
@@ -155,6 +169,8 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
       shipping: { zip: form.zip, address1: form.address1, address2: form.address2, memo: form.memo },
       payMethod: mappedPayMethod,
       channelKeyOverride,
+      fallbackPublic: shopConfig.portonePublic,
+      checkoutSource: cart.checkoutSource,
       lang,
     });
     setBusy(false);

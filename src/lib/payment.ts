@@ -1,5 +1,6 @@
 import type { ResolvedLine } from '../cart';
-import { createOrderFirestore, finalizeCustomerOrderFirestore } from './firestoreStore';
+import type { PortOnePublicConfig } from '../types';
+import { createOrderFirestore, fetchShopSettings, finalizeCustomerOrderFirestore } from './firestoreStore';
 
 /**
  * 결제 클라이언트 — Firebase Firestore 주문 저장 + PortOne(포트원) V2 브라우저 SDK 연동
@@ -58,14 +59,47 @@ export function loadPortOneSdk(): Promise<void> {
   return sdkPromise;
 }
 
-export async function getPaymentConfig(): Promise<PaymentConfig> {
+function toPortOneConfig(pub?: PortOnePublicConfig | null): PaymentConfig | null {
+  if (!pub?.storeId || !pub?.channelKey) return null;
+  return {
+    mode: 'portone',
+    storeId: pub.storeId,
+    channelKey: pub.channelKey,
+    ...(pub.tossChannelKey ? { tossChannelKey: pub.tossChannelKey } : {}),
+    ...(pub.paycoChannelKey ? { paycoChannelKey: pub.paycoChannelKey } : {}),
+  };
+}
+
+/**
+ * 결제 설정 조회:
+ * 1순위: 서버 /api/payments/config (AI Studio Secrets 환경변수 최우선 → 서버 로컬 설정)
+ * 2순위: Firestore settings/shop 의 공개 portonePublic (Published Cloud Run 폴백)
+ */
+export async function getPaymentConfig(fallbackPublic?: PortOnePublicConfig): Promise<PaymentConfig> {
   try {
     const res = await fetch('/api/payments/config');
-    if (!res.ok) return { mode: 'mock' };
-    return await res.json();
+    if (res.ok) {
+      const serverCfg = (await res.json()) as PaymentConfig;
+      if (serverCfg?.mode === 'portone' && serverCfg.storeId && serverCfg.channelKey) {
+        return serverCfg;
+      }
+    }
   } catch {
-    return { mode: 'mock' };
+    // Fall through to Firestore public config fallback
   }
+
+  const fromProp = toPortOneConfig(fallbackPublic);
+  if (fromProp) return fromProp;
+
+  try {
+    const settings = await fetchShopSettings();
+    const fromFirestore = toPortOneConfig(settings.portonePublic);
+    if (fromFirestore) return fromFirestore;
+  } catch {
+    // Ignore
+  }
+
+  return { mode: 'mock' };
 }
 
 function generateOrderId(): string {
@@ -84,6 +118,8 @@ export async function processPayment(params: {
   shipping: ShippingInfo;
   payMethod: PayMethod;
   channelKeyOverride?: string;
+  fallbackPublic?: PortOnePublicConfig;
+  checkoutSource?: 'cart' | 'direct' | null;
   lang: string;
 }): Promise<PaymentResult> {
   if (!params.userId) {
@@ -93,7 +129,7 @@ export async function processPayment(params: {
     return { ok: false, message: '주문할 상품이 없습니다.' };
   }
 
-  const config = await getPaymentConfig();
+  const config = await getPaymentConfig(params.fallbackPublic);
   const orderId = generateOrderId();
   const first = params.resolved[0].product.name;
   const orderName = params.resolved.length > 1 ? `${first} 외 ${params.resolved.length - 1}건` : first;
@@ -126,6 +162,11 @@ export async function processPayment(params: {
   const selectedChannelKey = params.channelKeyOverride || config.channelKey;
   if (config.mode === 'portone' && config.storeId && selectedChannelKey) {
     try {
+      try {
+        sessionStorage.setItem('synergy_checkout_source', params.checkoutSource || 'direct');
+      } catch {
+        // Ignore storage errors
+      }
       await loadPortOneSdk();
       const response = await window.PortOne!.requestPayment({
         storeId: config.storeId,
@@ -172,24 +213,25 @@ export async function processPayment(params: {
   }
 }
 
-/** 모바일 리다이렉트 복귀 처리 */
+/** 모바일 리다이렉트 복귀 처리 (Firebase Auth 복원 후 호출) */
 export async function handlePaymentRedirect(): Promise<PaymentResult | null> {
   const params = new URLSearchParams(window.location.search);
   if (!params.has('payment_redirect')) return null;
   const paymentId = params.get('paymentId');
   const code = params.get('code');
   const message = params.get('message');
+  const txId = params.get('txId') || params.get('transactionId') || undefined;
   window.history.replaceState(null, '', window.location.pathname);
   if (code) {
     if (paymentId) {
-      await finalizeCustomerOrderFirestore(paymentId, 'FAILED', message || code).catch(() => undefined);
+      await finalizeCustomerOrderFirestore(paymentId, 'FAILED', message || code, txId).catch(() => undefined);
     }
     return { ok: false, message: message || code };
   }
-  if (!paymentId) return { ok: false, message: 'paymentId missing' };
+  if (!paymentId) return { ok: false, message: '결제 번호(paymentId)를 확인할 수 없습니다.' };
   try {
-    await finalizeCustomerOrderFirestore(paymentId, 'PAID', '모바일 리다이렉트 결제 완료');
-    return { ok: true, orderId: paymentId, amount: 0, mode: 'portone' };
+    const finalized = await finalizeCustomerOrderFirestore(paymentId, 'PAID', '모바일 리다이렉트 결제 완료', txId);
+    return { ok: true, orderId: paymentId, amount: finalized?.totalAmount ?? 0, mode: 'portone' };
   } catch (e) {
     return { ok: false, message: (e as Error).message };
   }

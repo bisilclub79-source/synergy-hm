@@ -55,32 +55,38 @@ export function SettingsPage() {
   });
 
   const loadAll = () => {
-    Promise.all([fetchShopSettings(), fetchAllProductsAdmin(), fetchCatalogMeta()])
-      .then(([settings, products, m]) => {
+    Promise.all([
+      fetchShopSettings(),
+      fetchAllProductsAdmin(),
+      fetchCatalogMeta(),
+      adminApi.getSettings().catch(() => null),
+    ])
+      .then(([settings, products, m, res]) => {
         setS(settings);
         setMeta(m);
         setStats({
           total: products.length,
           storage: products.filter((p) => isFirebaseStorageUrl(p.imageUrl)).length,
         });
-      })
-      .catch((e) => setMsg({ ok: false, text: e.message }));
 
-    adminApi
-      .getSettings()
-      .then((res) => {
+        const pub = settings.portonePublic;
+        const storeId = res?.portone?.storeId || pub?.storeId || '';
+        const channelKey = res?.portone?.channelKey || pub?.channelKey || '';
+        const tossChannelKey = res?.portone?.tossChannelKey || pub?.tossChannelKey || '';
+        const paycoChannelKey = res?.portone?.paycoChannelKey || pub?.paycoChannelKey || '';
+        const live = Boolean(res?.portoneLive || (storeId && channelKey));
         setPortone({
-          storeId: res.portone?.storeId || '',
-          channelKey: res.portone?.channelKey || '',
-          tossChannelKey: res.portone?.tossChannelKey || '',
-          paycoChannelKey: res.portone?.paycoChannelKey || '',
-          apiSecret: res.portone?.apiSecret || '',
-          webhookSecret: res.portone?.webhookSecret || '',
-          live: Boolean(res.portoneLive),
-          fromEnv: Boolean(res.env?.portoneFromEnv),
+          storeId,
+          channelKey,
+          tossChannelKey,
+          paycoChannelKey,
+          apiSecret: res?.portone?.apiSecret || '',
+          webhookSecret: res?.portone?.webhookSecret || '',
+          live,
+          fromEnv: Boolean(res?.env?.portoneFromEnv),
         });
       })
-      .catch(() => undefined);
+      .catch((e) => setMsg({ ok: false, text: e.message }));
   };
 
   useEffect(loadAll, []);
@@ -169,21 +175,39 @@ export function SettingsPage() {
           webhookSecret: portone.webhookSecret.trim(),
         },
       });
+      const storeId = res.portone?.storeId || portone.storeId.trim();
+      const channelKey = res.portone?.channelKey || portone.channelKey.trim();
+      const tossChannelKey = res.portone?.tossChannelKey || portone.tossChannelKey.trim();
+      const paycoChannelKey = res.portone?.paycoChannelKey || portone.paycoChannelKey.trim();
+      const clientLive = Boolean(storeId && channelKey);
+
+      const updatedShop = await saveShopSettingsFirestore({
+        ...s,
+        paymentMode: clientLive ? 'portone' : 'mock',
+        portonePublic: {
+          storeId,
+          channelKey,
+          ...(tossChannelKey ? { tossChannelKey } : {}),
+          ...(paycoChannelKey ? { paycoChannelKey } : {}),
+        },
+      });
+      setS(updatedShop);
+
       setPortone({
-        storeId: res.portone?.storeId || '',
-        channelKey: res.portone?.channelKey || '',
-        tossChannelKey: res.portone?.tossChannelKey || '',
-        paycoChannelKey: res.portone?.paycoChannelKey || '',
+        storeId,
+        channelKey,
+        tossChannelKey,
+        paycoChannelKey,
         apiSecret: res.portone?.apiSecret || '',
         webhookSecret: res.portone?.webhookSecret || '',
-        live: Boolean(res.portoneLive),
+        live: Boolean(res.portoneLive || clientLive),
         fromEnv: Boolean(res.env?.portoneFromEnv),
       });
       setMsg({
         ok: true,
-        text: res.portoneLive
-          ? 'PortOne V2 키가 저장되었습니다. 이제 결제 시 실제 PortOne V2 결제창이 열립니다.'
-          : '저장되었습니다. (Store ID · Channel Key · V2 API Secret 3가지를 모두 입력해야 PortOne 결제창이 열립니다.)',
+        text: clientLive
+          ? 'PortOne V2 키가 서버 및 Firestore에 동기화되었습니다. PC·모바일 배포 주소에서도 실제 PortOne V2 결제창이 열립니다.'
+          : '저장되었습니다. (Store ID와 기본 Channel Key를 입력해야 PortOne 결제창이 열립니다.)',
       });
     } catch (e: any) {
       setMsg({ ok: false, text: e?.message || 'PortOne 설정 저장에 실패했습니다.' });

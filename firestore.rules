@@ -161,13 +161,23 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPortOnePublic(p) {
+      return p is map
+        && p.keys().hasOnly(['storeId', 'channelKey', 'tossChannelKey', 'paycoChannelKey'])
+        && isOptionalString(p, 'storeId', 120)
+        && isOptionalString(p, 'channelKey', 120)
+        && isOptionalString(p, 'tossChannelKey', 120)
+        && isOptionalString(p, 'paycoChannelKey', 120);
+    }
+
     function isValidShopSetting(data) {
       return data.keys().hasAll(['shop', 'shipping', 'assistant', 'paymentMode', 'updatedAt'])
-        && data.keys().hasOnly(['shop', 'shipping', 'assistant', 'paymentMode', 'updatedAt'])
+        && data.keys().hasOnly(['shop', 'shipping', 'assistant', 'paymentMode', 'portonePublic', 'updatedAt'])
         && data.shop is map
         && data.shipping is map
         && data.assistant is map
         && data.paymentMode is string && data.paymentMode in ['portone', 'mock']
+        && (!('portonePublic' in data) || isValidPortOnePublic(data.portonePublic))
         && data.updatedAt is timestamp;
     }
 
@@ -341,7 +351,7 @@ service cloud.firestore {
       allow update: if isValidId(settingId)
         && isValidShopSetting(incoming())
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['shop', 'shipping', 'assistant', 'paymentMode', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['shop', 'shipping', 'assistant', 'paymentMode', 'portonePublic', 'updatedAt'])
         && isAdmin();
       allow delete: if isValidId(settingId) && isAdmin();
     }

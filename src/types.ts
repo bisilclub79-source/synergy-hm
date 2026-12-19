@@ -119,6 +119,14 @@ export interface CatalogItem extends ProductInfo {
   updatedAt?: string;
 }
 
+/** PortOne V2 브라우저 SDK 공개 식별자 (API/Webhook Secret 제외) */
+export interface PortOnePublicConfig {
+  storeId: string;
+  channelKey: string;
+  tossChannelKey?: string;
+  paycoChannelKey?: string;
+}
+
 /** 쇼핑몰 공개 설정 */
 export interface ShopConfig {
   shop: {
@@ -146,6 +154,7 @@ export interface ShopConfig {
     faqs: StoreFaq[];
   };
   paymentMode: 'portone' | 'mock';
+  portonePublic?: PortOnePublicConfig;
 }
 
 export interface FullShopSettings extends ShopConfig {

@@ -108,6 +108,7 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
       },
       assistant: fullSettings.assistant,
       paymentMode: fullSettings.paymentMode,
+      portonePublic: fullSettings.portonePublic,
     }),
     [fullSettings],
   );

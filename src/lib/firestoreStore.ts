@@ -27,6 +27,7 @@ import {
   type FullShopSettings,
   type OrderRecord,
   type OrderStatus,
+  type PortOnePublicConfig,
   type StoreFaq,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -290,10 +291,27 @@ function pickStr(v: unknown, fallback: string): string {
   return typeof v === 'string' && v.trim() ? v.trim() : fallback;
 }
 
+function sanitizePortOnePublic(raw?: Partial<PortOnePublicConfig> | null): PortOnePublicConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const storeId = s(raw.storeId, 120);
+  const channelKey = s(raw.channelKey, 120);
+  const tossChannelKey = s(raw.tossChannelKey, 120);
+  const paycoChannelKey = s(raw.paycoChannelKey, 120);
+  if (!storeId && !channelKey && !tossChannelKey && !paycoChannelKey) return undefined;
+  return {
+    storeId,
+    channelKey,
+    ...(tossChannelKey ? { tossChannelKey } : {}),
+    ...(paycoChannelKey ? { paycoChannelKey } : {}),
+  };
+}
+
 function normalizeShopSettings(data?: Partial<FullShopSettings>): FullShopSettings {
   if (!data) return DEFAULT_FULL_SETTINGS;
   const def = DEFAULT_FULL_SETTINGS.shop;
   const incoming = data.shop ?? ({} as Partial<FullShopSettings['shop']>);
+  const portonePublic = sanitizePortOnePublic(data.portonePublic);
+  const hasPortOnePublic = Boolean(portonePublic?.storeId && portonePublic?.channelKey);
   return {
     shop: {
       name: pickStr(incoming.name, def.name),
@@ -324,7 +342,8 @@ function normalizeShopSettings(data?: Partial<FullShopSettings>): FullShopSettin
         ? data.assistant.suggestions
         : DEFAULT_FULL_SETTINGS.assistant.suggestions,
     },
-    paymentMode: data.paymentMode === 'portone' ? 'portone' : 'mock',
+    paymentMode: data.paymentMode === 'portone' || hasPortOnePublic ? 'portone' : 'mock',
+    ...(portonePublic ? { portonePublic } : {}),
   };
 }
 
@@ -517,17 +536,65 @@ export async function deleteProductFirestore(
 export async function saveShopSettingsFirestore(next: FullShopSettings): Promise<FullShopSettings> {
   const path = 'settings/shop';
   try {
-    const payload = {
+    const portonePublic = sanitizePortOnePublic(next.portonePublic);
+    const hasPortOnePublic = Boolean(portonePublic?.storeId && portonePublic?.channelKey);
+    const paymentMode: 'portone' | 'mock' =
+      next.paymentMode === 'portone' || hasPortOnePublic ? 'portone' : 'mock';
+    const payload: Record<string, unknown> = {
       shop: next.shop,
       shipping: next.shipping,
       assistant: next.assistant,
-      paymentMode: next.paymentMode === 'portone' ? 'portone' : 'mock',
+      paymentMode,
+      ...(portonePublic ? { portonePublic } : {}),
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'settings', 'shop'), payload);
-    return next;
+    return {
+      ...next,
+      paymentMode,
+      ...(portonePublic ? { portonePublic } : { portonePublic: undefined }),
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * 서버 Secrets(/api/payments/config)에 등록된 공개 PortOne Store ID / Channel Key를
+ * 관리자 로그인 시 Firestore settings/shop 에 1회 동기화합니다 (API/Webhook Secret 제외).
+ */
+export async function syncServerPortOnePublicToFirestore(): Promise<void> {
+  try {
+    const res = await fetch('/api/payments/config');
+    if (!res.ok) return;
+    const cfg = await res.json();
+    if (cfg?.mode !== 'portone' || !cfg.storeId || !cfg.channelKey) return;
+
+    const incoming = sanitizePortOnePublic({
+      storeId: cfg.storeId,
+      channelKey: cfg.channelKey,
+      tossChannelKey: cfg.tossChannelKey,
+      paycoChannelKey: cfg.paycoChannelKey,
+    });
+    if (!incoming) return;
+
+    const cur = await fetchShopSettings();
+    const prev = cur.portonePublic;
+    const alreadySynced =
+      cur.paymentMode === 'portone' &&
+      prev?.storeId === incoming.storeId &&
+      prev?.channelKey === incoming.channelKey &&
+      (prev?.tossChannelKey || '') === (incoming.tossChannelKey || '') &&
+      (prev?.paycoChannelKey || '') === (incoming.paycoChannelKey || '');
+
+    if (alreadySynced) return;
+    await saveShopSettingsFirestore({
+      ...cur,
+      paymentMode: 'portone',
+      portonePublic: incoming,
+    });
+  } catch {
+    // Non-fatal background sync
   }
 }
 
@@ -1001,22 +1068,32 @@ export async function finalizeCustomerOrderFirestore(
   status: 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED' | 'FAILED' | 'CANCELLED',
   note: string,
   pgTxId?: string,
-): Promise<void> {
+): Promise<{ totalAmount: number; status: OrderStatus } | null> {
   const path = `orders/${orderId}`;
   try {
     const snap = await getDoc(doc(db, 'orders', orderId));
-    if (!snap.exists()) return;
+    if (!snap.exists()) return null;
     const prev = snap.data();
+    const totalAmount = Number(prev.totalAmount || 0);
+    if (prev.status !== 'READY') {
+      return { totalAmount, status: (prev.status as OrderStatus) || status };
+    }
+    const resolvedStatus: 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED' | 'FAILED' | 'CANCELLED' =
+      status === 'PAID' && prev.payMethod === 'VIRTUAL_ACCOUNT' ? 'VIRTUAL_ACCOUNT_ISSUED' : status;
     const nowIso = new Date().toISOString();
-    const history = [...(Array.isArray(prev.history) ? prev.history : []), { at: nowIso, status, note, by: 'system' }].slice(-50);
+    const history = [
+      ...(Array.isArray(prev.history) ? prev.history : []),
+      { at: nowIso, status: resolvedStatus, note, by: 'system' },
+    ].slice(-50);
     const patch: Record<string, unknown> = {
-      status,
+      status: resolvedStatus,
       history,
       updatedAt: serverTimestamp(),
     };
     if (pgTxId) patch.pgTxId = s(pgTxId, 200);
-    if (status === 'PAID') patch.paidAt = nowIso;
+    if (resolvedStatus === 'PAID') patch.paidAt = nowIso;
     await updateDoc(doc(db, 'orders', orderId), patch);
+    return { totalAmount, status: resolvedStatus };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

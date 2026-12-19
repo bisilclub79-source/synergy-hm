@@ -143,13 +143,23 @@ export function saveSettings(next: Settings) {
 /** 결제 키: Secrets/환경변수 우선, 없으면 관리자 로컬 설정 */
 export function getPortOne() {
   const p = getSettings().portone;
-  const storeId = process.env.PORTONE_STORE_ID || p.storeId || '';
-  const channelKey = process.env.PORTONE_CHANNEL_KEY || p.channelKey || '';
-  const tossChannelKey = process.env.PORTONE_TOSS_CHANNEL_KEY || p.tossChannelKey || '';
-  const paycoChannelKey = process.env.PORTONE_PAYCO_CHANNEL_KEY || p.paycoChannelKey || '';
-  const apiSecret = process.env.PORTONE_API_SECRET || p.apiSecret || '';
-  const webhookSecret = process.env.PORTONE_WEBHOOK_SECRET || p.webhookSecret || '';
-  return { storeId, channelKey, tossChannelKey, paycoChannelKey, apiSecret, webhookSecret, live: !!(storeId && channelKey && apiSecret) };
+  const storeId = (process.env.PORTONE_STORE_ID || p.storeId || '').trim();
+  const channelKey = (process.env.PORTONE_CHANNEL_KEY || p.channelKey || '').trim();
+  const tossChannelKey = (process.env.PORTONE_TOSS_CHANNEL_KEY || p.tossChannelKey || '').trim();
+  const paycoChannelKey = (process.env.PORTONE_PAYCO_CHANNEL_KEY || p.paycoChannelKey || '').trim();
+  const apiSecret = (process.env.PORTONE_API_SECRET || p.apiSecret || '').trim();
+  const webhookSecret = (process.env.PORTONE_WEBHOOK_SECRET || p.webhookSecret || '').trim();
+  const clientLive = !!(storeId && channelKey);
+  return {
+    storeId,
+    channelKey,
+    tossChannelKey,
+    paycoChannelKey,
+    apiSecret,
+    webhookSecret,
+    clientLive,
+    live: !!(storeId && channelKey && apiSecret),
+  };
 }
 
 export const getGeminiKey = () => getSettings().ai.geminiApiKey || process.env.GEMINI_API_KEY || '';
