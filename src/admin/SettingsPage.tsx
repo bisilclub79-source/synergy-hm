@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Check, CloudUpload, Copy, Database, ExternalLink, HardDrive, ShieldCheck } from 'lucide-react';
+import { Check, CloudUpload, Copy, CreditCard, Database, ExternalLink, HardDrive, PlugZap, ShieldCheck } from 'lucide-react';
 import type { FullShopSettings, StoreFaq } from '../types';
 import { FIREBASE_CONFIG_SUMMARY } from '../lib/firebase';
 import { useAuth } from '../lib/auth';
+import { adminApi } from './api';
 import {
   fetchAllProductsAdmin,
   fetchCatalogMeta,
@@ -19,7 +20,18 @@ import { FirebaseSyncPanel } from '../components/FirebaseSyncPanel';
 const inputCls = 'w-full h-10 px-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
 const textareaCls = 'w-full p-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
 
-type Tab = 'firebase' | 'shop' | 'assistant';
+type Tab = 'firebase' | 'portone' | 'shop' | 'assistant';
+
+interface PortOneForm {
+  storeId: string;
+  channelKey: string;
+  tossChannelKey: string;
+  paycoChannelKey: string;
+  apiSecret: string;
+  webhookSecret: string;
+  live: boolean;
+  fromEnv: boolean;
+}
 
 export function SettingsPage() {
   const { user } = useAuth();
@@ -31,6 +43,16 @@ export function SettingsPage() {
   const [copied, setCopied] = useState(false);
   const [migProgress, setMigProgress] = useState<StorageMigrationProgress | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [portone, setPortone] = useState<PortOneForm>({
+    storeId: '',
+    channelKey: '',
+    tossChannelKey: '',
+    paycoChannelKey: '',
+    apiSecret: '',
+    webhookSecret: '',
+    live: false,
+    fromEnv: false,
+  });
 
   const loadAll = () => {
     Promise.all([fetchShopSettings(), fetchAllProductsAdmin(), fetchCatalogMeta()])
@@ -43,6 +65,22 @@ export function SettingsPage() {
         });
       })
       .catch((e) => setMsg({ ok: false, text: e.message }));
+
+    adminApi
+      .getSettings()
+      .then((res) => {
+        setPortone({
+          storeId: res.portone?.storeId || '',
+          channelKey: res.portone?.channelKey || '',
+          tossChannelKey: res.portone?.tossChannelKey || '',
+          paycoChannelKey: res.portone?.paycoChannelKey || '',
+          apiSecret: res.portone?.apiSecret || '',
+          webhookSecret: res.portone?.webhookSecret || '',
+          live: Boolean(res.portoneLive),
+          fromEnv: Boolean(res.env?.portoneFromEnv),
+        });
+      })
+      .catch(() => undefined);
   };
 
   useEffect(loadAll, []);
@@ -117,8 +155,59 @@ export function SettingsPage() {
     }) : cur);
   };
 
+  const savePortOne = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await adminApi.saveSettings({
+        portone: {
+          storeId: portone.storeId.trim(),
+          channelKey: portone.channelKey.trim(),
+          tossChannelKey: portone.tossChannelKey.trim(),
+          paycoChannelKey: portone.paycoChannelKey.trim(),
+          apiSecret: portone.apiSecret.trim(),
+          webhookSecret: portone.webhookSecret.trim(),
+        },
+      });
+      setPortone({
+        storeId: res.portone?.storeId || '',
+        channelKey: res.portone?.channelKey || '',
+        tossChannelKey: res.portone?.tossChannelKey || '',
+        paycoChannelKey: res.portone?.paycoChannelKey || '',
+        apiSecret: res.portone?.apiSecret || '',
+        webhookSecret: res.portone?.webhookSecret || '',
+        live: Boolean(res.portoneLive),
+        fromEnv: Boolean(res.env?.portoneFromEnv),
+      });
+      setMsg({
+        ok: true,
+        text: res.portoneLive
+          ? 'PortOne V2 키가 저장되었습니다. 이제 결제 시 실제 PortOne V2 결제창이 열립니다.'
+          : '저장되었습니다. (Store ID · Channel Key · V2 API Secret 3가지를 모두 입력해야 PortOne 결제창이 열립니다.)',
+      });
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message || 'PortOne 설정 저장에 실패했습니다.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const testPortOne = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await adminApi.testPortOne();
+      setMsg({ ok: res.ok, text: res.message });
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message || 'PortOne 연결 테스트 중 오류가 발생했습니다.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const tabs: { id: Tab; label: string }[] = [
     { id: 'firebase', label: 'Firebase Firestore · Storage 연동' },
+    { id: 'portone', label: '결제 · PortOne V2' },
     { id: 'shop', label: '쇼핑몰 기본 정보' },
     { id: 'assistant', label: '제품 검색 · FAQ' },
   ];
@@ -281,6 +370,117 @@ export function SettingsPage() {
             <pre className="bg-gray-50 border border-gray-200 rounded-xl p-4 text-[11px] font-mono overflow-x-auto text-gray-800">
               {STORAGE_RULES_SNIPPET}
             </pre>
+          </div>
+        </div>
+      )}
+
+      {tab === 'portone' && (
+        <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                <CreditCard className="w-4 h-4 text-brand" />
+                PortOne(포트원) V2 결제 키 설정
+              </h2>
+              <p className="text-xs text-gray-500 mt-0.5">
+                포트원 콘솔에서 발급받은 V2 연동 키를 입력하면 장바구니 결제 시 테스트/실결제 PortOne 결제창이 바로 실행됩니다.
+              </p>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                portone.live
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-700 border-amber-200'
+              }`}
+            >
+              {portone.live ? 'PortOne V2 연동 활성' : '현재 테스트 시뮬레이션(미연동)'}
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-gray-50 border border-gray-200 p-4 text-xs text-gray-600 space-y-1.5 leading-relaxed">
+            <div className="font-bold text-gray-800">포트원 콘솔(admin.portone.io)에서 채널 키 추가 방법</div>
+            <div>1. 왼쪽 메뉴 <b>결제 연동 → 연동 관리 → + 채널 추가</b>에서 <b>V2</b> 선택 후 기본 PG(KG이니시스 등) 채널을 추가합니다.</div>
+            <div>2. <b>토스페이</b>나 <b>페이코(PAYCO)</b>를 전용 버튼으로 추가하려면, 같은 화면에서 <b>+ 채널 추가</b>로 각각 채널(V2)을 더 만든 뒤 아래 추가 채널 키 칸에 붙여넣으세요.</div>
+            <div>3. <b>결제 연동 → 연동 정보</b> 화면의 <b>Store ID</b>와 <b>V2 API Secret</b>도 함께 입력하고 저장하세요.</div>
+          </div>
+
+          {portone.fromEnv && (
+            <div className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-2.5 leading-relaxed">
+              <b>Secrets(환경변수)가 최우선으로 적용 중입니다.</b> 아래 입력란에는 현재 적용된 키가 표시되며, 아래에서 수정·저장하더라도 Secrets에 등록된 항목은 Secrets 값이 우선 사용됩니다.
+            </div>
+          )}
+
+          <div className="grid sm:grid-cols-2 gap-4">
+            <Field label="Store ID (상점 아이디)">
+              <input
+                className={`${inputCls} font-mono`}
+                value={portone.storeId}
+                onChange={e => setPortone({ ...portone, storeId: e.target.value })}
+                placeholder="store-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+              />
+            </Field>
+            <Field label="기본 Channel Key (신용카드·계좌·KG이니시스 등)">
+              <input
+                className={`${inputCls} font-mono`}
+                value={portone.channelKey}
+                onChange={e => setPortone({ ...portone, channelKey: e.target.value })}
+                placeholder="channel-key-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+              />
+            </Field>
+            <Field label="토스페이 / 토스페이먼츠 Channel Key (선택)">
+              <input
+                className={`${inputCls} font-mono`}
+                value={portone.tossChannelKey}
+                onChange={e => setPortone({ ...portone, tossChannelKey: e.target.value })}
+                placeholder="channel-key-... (토스 간편결제 채널 추가 시)"
+              />
+            </Field>
+            <Field label="페이코(PAYCO) Channel Key (선택)">
+              <input
+                className={`${inputCls} font-mono`}
+                value={portone.paycoChannelKey}
+                onChange={e => setPortone({ ...portone, paycoChannelKey: e.target.value })}
+                placeholder="channel-key-... (페이코 간편결제 채널 추가 시)"
+              />
+            </Field>
+            <Field label="V2 API Secret">
+              <input
+                type="password"
+                className={`${inputCls} font-mono`}
+                value={portone.apiSecret}
+                onChange={e => setPortone({ ...portone, apiSecret: e.target.value })}
+                placeholder="포트원 V2 API Secret 입력"
+              />
+            </Field>
+            <Field label="Webhook Secret (선택)">
+              <input
+                type="password"
+                className={`${inputCls} font-mono`}
+                value={portone.webhookSecret}
+                onChange={e => setPortone({ ...portone, webhookSecret: e.target.value })}
+                placeholder="whsec_... (웹훅 설정 시)"
+              />
+            </Field>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <button
+              type="button"
+              onClick={testPortOne}
+              disabled={busy}
+              className="h-10 px-4 rounded-xl border border-gray-300 bg-white text-gray-800 text-xs font-bold hover:bg-gray-50 disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              <PlugZap className="w-4 h-4 text-brand" />
+              API Secret 연결 테스트
+            </button>
+            <button
+              type="button"
+              onClick={savePortOne}
+              disabled={busy}
+              className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50"
+            >
+              PortOne 설정 저장
+            </button>
           </div>
         </div>
       )}

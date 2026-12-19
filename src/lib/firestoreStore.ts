@@ -58,16 +58,16 @@ export const DEFAULT_FAQS: StoreFaq[] = [
 export const DEFAULT_FULL_SETTINGS: FullShopSettings = {
   shop: {
     name: 'Synergy WorldWide 공식 제품몰',
-    companyName: '',
-    ceo: '',
-    businessNo: '',
+    companyName: '하라생활건강',
+    ceo: '이건엽',
+    businessNo: '359-79-00460',
     mailOrderNo: '',
     healthFoodNo: '',
-    address: '',
-    csPhone: '',
-    csEmail: '',
+    address: '(08242) 서울 구로구 고척로33길 116, 102호',
+    csPhone: '0507-1364-8960',
+    csEmail: 'cellclinic1@naver.com',
     csHours: '평일 10:00~17:00 (점심 12:00~13:00)',
-    privacyOfficer: '',
+    privacyOfficer: '이건엽',
   },
   shipping: {
     fee: 3000,
@@ -286,10 +286,28 @@ export async function fetchPublicProducts(): Promise<CatalogItem[]> {
   }
 }
 
+function pickStr(v: unknown, fallback: string): string {
+  return typeof v === 'string' && v.trim() ? v.trim() : fallback;
+}
+
 function normalizeShopSettings(data?: Partial<FullShopSettings>): FullShopSettings {
   if (!data) return DEFAULT_FULL_SETTINGS;
+  const def = DEFAULT_FULL_SETTINGS.shop;
+  const incoming = data.shop ?? ({} as Partial<FullShopSettings['shop']>);
   return {
-    shop: { ...DEFAULT_FULL_SETTINGS.shop, ...(data.shop ?? {}) },
+    shop: {
+      name: pickStr(incoming.name, def.name),
+      companyName: pickStr(incoming.companyName, def.companyName),
+      ceo: pickStr(incoming.ceo, def.ceo),
+      businessNo: pickStr(incoming.businessNo, def.businessNo),
+      mailOrderNo: pickStr(incoming.mailOrderNo, def.mailOrderNo),
+      healthFoodNo: pickStr(incoming.healthFoodNo, def.healthFoodNo),
+      address: pickStr(incoming.address, def.address),
+      csPhone: pickStr(incoming.csPhone, def.csPhone),
+      csEmail: pickStr(incoming.csEmail, def.csEmail),
+      csHours: pickStr(incoming.csHours, def.csHours),
+      privacyOfficer: pickStr(incoming.privacyOfficer, def.privacyOfficer),
+    },
     shipping: {
       ...DEFAULT_FULL_SETTINGS.shipping,
       ...(data.shipping ?? {}),

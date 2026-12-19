@@ -52,7 +52,14 @@ export interface AdminSettings {
     exchangeInfo: string;
   };
   assistant: ShopConfig['assistant'];
-  portone: { storeId: string; channelKey: string; apiSecret: string; webhookSecret: string };
+  portone: {
+    storeId: string;
+    channelKey: string;
+    tossChannelKey?: string;
+    paycoChannelKey?: string;
+    apiSecret: string;
+    webhookSecret: string;
+  };
   firebase: {
     storage: 'local' | 'firestore';
     authMode: 'serviceAccount' | 'webSdk';
@@ -66,7 +73,18 @@ export interface AdminSettings {
     databaseId: string;
   };
   ai: { geminiApiKey: string };
-  env: { portoneFromEnv: boolean; geminiFromEnv: boolean };
+  env: {
+    portoneFromEnv: boolean;
+    portoneKeys?: {
+      storeId: boolean;
+      channelKey: boolean;
+      tossChannelKey: boolean;
+      paycoChannelKey: boolean;
+      apiSecret: boolean;
+      webhookSecret: boolean;
+    };
+    geminiFromEnv: boolean;
+  };
   portoneLive: boolean;
 }
 

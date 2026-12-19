@@ -25,6 +25,8 @@ export interface PaymentConfig {
   mode: 'portone' | 'mock';
   storeId?: string;
   channelKey?: string;
+  tossChannelKey?: string;
+  paycoChannelKey?: string;
 }
 
 export type PaymentResult =
@@ -81,6 +83,7 @@ export async function processPayment(params: {
   customer: CustomerInfo;
   shipping: ShippingInfo;
   payMethod: PayMethod;
+  channelKeyOverride?: string;
   lang: string;
 }): Promise<PaymentResult> {
   if (!params.userId) {
@@ -120,12 +123,13 @@ export async function processPayment(params: {
     return { ok: false, message: e instanceof Error ? e.message : '주문 저장에 실패했습니다.' };
   }
 
-  if (config.mode === 'portone' && config.storeId && config.channelKey) {
+  const selectedChannelKey = params.channelKeyOverride || config.channelKey;
+  if (config.mode === 'portone' && config.storeId && selectedChannelKey) {
     try {
       await loadPortOneSdk();
       const response = await window.PortOne!.requestPayment({
         storeId: config.storeId,
-        channelKey: config.channelKey,
+        channelKey: selectedChannelKey,
         paymentId: orderId,
         orderName,
         totalAmount: params.totalAmount,

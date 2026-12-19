@@ -53,6 +53,8 @@ function ResultView({ result, onClose, onRetry }: { result: PaymentResult; onClo
   );
 }
 
+type PayOption = PayMethod | 'TOSS' | 'PAYCO';
+
 export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   const { t, lang } = useI18n();
   const cart = useCart();
@@ -62,7 +64,7 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   const [config, setConfig] = useState<PaymentConfig | null>(null);
   const [form, setForm] = useState({ name: '', phone: '', email: '', zip: '', address1: '', address2: '', memo: '' });
   const [saveShipping, setSaveShipping] = useState(true);
-  const [payMethod, setPayMethod] = useState<PayMethod>('CARD');
+  const [payOption, setPayOption] = useState<PayOption>('CARD');
   const [agree, setAgree] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -134,6 +136,15 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
       }).catch(() => undefined);
     }
 
+    const mappedPayMethod: PayMethod =
+      payOption === 'TOSS' || payOption === 'PAYCO' ? 'EASY_PAY' : payOption;
+    const channelKeyOverride =
+      payOption === 'TOSS'
+        ? config?.tossChannelKey
+        : payOption === 'PAYCO'
+          ? config?.paycoChannelKey
+          : undefined;
+
     const res = await processPayment({
       userId: user.uid,
       resolved,
@@ -142,7 +153,8 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
       totalAmount: sum.total,
       customer: { name: form.name, phone: form.phone, email: form.email },
       shipping: { zip: form.zip, address1: form.address1, address2: form.address2, memo: form.memo },
-      payMethod,
+      payMethod: mappedPayMethod,
+      channelKeyOverride,
       lang,
     });
     setBusy(false);
@@ -234,12 +246,30 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
                     <button
                       type="button"
                       key={m}
-                      onClick={() => setPayMethod(m)}
-                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors ${payMethod === m ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
+                      onClick={() => setPayOption(m)}
+                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors ${payOption === m ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
                     >
                       {t.checkout.methods[m]}
                     </button>
                   ))}
+                  {config?.tossChannelKey && (
+                    <button
+                      type="button"
+                      onClick={() => setPayOption('TOSS')}
+                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors ${payOption === 'TOSS' ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
+                    >
+                      토스페이
+                    </button>
+                  )}
+                  {config?.paycoChannelKey && (
+                    <button
+                      type="button"
+                      onClick={() => setPayOption('PAYCO')}
+                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors ${payOption === 'PAYCO' ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
+                    >
+                      페이코 (PAYCO)
+                    </button>
+                  )}
                 </div>
               </section>
             </div>

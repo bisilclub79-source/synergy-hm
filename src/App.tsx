@@ -15,6 +15,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { Checkout } from './components/Checkout';
 import { OrderLookup } from './components/OrderLookup';
 import { FirebaseSyncPanel } from './components/FirebaseSyncPanel';
+import { StoreFooter } from './components/StoreFooter';
 import { categories } from './data';
 import { Product, ConcernTag } from './types';
 import { useI18n } from './i18n';
@@ -249,64 +250,7 @@ export default function App() {
                 )}
               </div>
 
-              <footer className="border-t border-gray-200 mt-10 px-4 sm:px-8 lg:px-10 py-8 text-xs text-gray-400 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="font-bold text-gray-600 tracking-[0.18em]">
-                    SYNERGY <span className="text-brand font-light">HM</span>
-                  </div>
-                  <a
-                    href="/admin"
-                    className="text-gray-400 hover:text-gray-700 font-medium underline underline-offset-4"
-                  >
-                    관리자 페이지
-                  </a>
-                </div>
-                <p>{t.app.footer}</p>
-                {(shop.companyName || shop.csPhone || shop.businessNo) && (
-                  <div className="pt-2 text-[11px] text-gray-400 flex flex-wrap gap-x-4 gap-y-1">
-                    {shop.companyName && (
-                      <span>
-                        {t.footer.company}: {shop.companyName}
-                      </span>
-                    )}
-                    {shop.ceo && (
-                      <span>
-                        {t.footer.ceo}: {shop.ceo}
-                      </span>
-                    )}
-                    {shop.businessNo && (
-                      <span>
-                        {t.footer.businessNo}: {shop.businessNo}
-                      </span>
-                    )}
-                    {shop.mailOrderNo && (
-                      <span>
-                        {t.footer.mailOrderNo}: {shop.mailOrderNo}
-                      </span>
-                    )}
-                    {shop.healthFoodNo && (
-                      <span>
-                        {t.footer.healthFoodNo}: {shop.healthFoodNo}
-                      </span>
-                    )}
-                    {shop.address && (
-                      <span>
-                        {t.footer.address}: {shop.address}
-                      </span>
-                    )}
-                    {shop.csPhone && (
-                      <span>
-                        {t.footer.cs}: {shop.csPhone} {shop.csHours && `(${shop.csHours})`}
-                      </span>
-                    )}
-                    {shop.privacyOfficer && (
-                      <span>
-                        {t.footer.privacy}: {shop.privacyOfficer}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </footer>
+              <StoreFooter shop={shop} shipping={config.shipping} footerNote={t.app.footer} />
             </div>
           )}
         </section>

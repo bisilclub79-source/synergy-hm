@@ -16,7 +16,14 @@ export interface Settings {
     exchangeInfo: string;
   };
   assistant: ShopConfig['assistant'];
-  portone: { storeId: string; channelKey: string; apiSecret: string; webhookSecret: string };
+  portone: {
+    storeId: string;
+    channelKey: string;
+    tossChannelKey: string;
+    paycoChannelKey: string;
+    apiSecret: string;
+    webhookSecret: string;
+  };
   firebase: {
     storage: 'local' | 'firestore';
     authMode: 'serviceAccount' | 'webSdk';
@@ -66,16 +73,16 @@ const DEFAULT_FAQS: StoreFaq[] = [
 export const DEFAULT_SETTINGS: Settings = {
   shop: {
     name: 'Synergy WorldWide 공식 제품몰',
-    companyName: '',
-    ceo: '',
-    businessNo: '',
+    companyName: '하라생활건강',
+    ceo: '이건엽',
+    businessNo: '359-79-00460',
     mailOrderNo: '',
     healthFoodNo: '',
-    address: '',
-    csPhone: '',
-    csEmail: '',
+    address: '(08242) 서울 구로구 고척로33길 116, 102호',
+    csPhone: '0507-1364-8960',
+    csEmail: 'cellclinic1@naver.com',
     csHours: '평일 10:00~17:00 (점심 12:00~13:00)',
-    privacyOfficer: '',
+    privacyOfficer: '이건엽',
   },
   shipping: {
     fee: 3000,
@@ -91,7 +98,7 @@ export const DEFAULT_SETTINGS: Settings = {
     suggestions: ['피곤할 때 좋은 제품', '프로알지 먹는 방법', '눈 건강 제품 추천', '장 건강에 좋은 제품', '배송비는 얼마인가요?'],
     faqs: DEFAULT_FAQS,
   },
-  portone: { storeId: '', channelKey: '', apiSecret: '', webhookSecret: '' },
+  portone: { storeId: '', channelKey: '', tossChannelKey: '', paycoChannelKey: '', apiSecret: '', webhookSecret: '' },
   firebase: {
     storage: 'local',
     authMode: 'serviceAccount',
@@ -133,14 +140,16 @@ export function saveSettings(next: Settings) {
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
 }
 
-/** 결제 키: 관리자 설정 우선, 없으면 .env */
+/** 결제 키: Secrets/환경변수 우선, 없으면 관리자 로컬 설정 */
 export function getPortOne() {
   const p = getSettings().portone;
-  const storeId = p.storeId || process.env.PORTONE_STORE_ID || '';
-  const channelKey = p.channelKey || process.env.PORTONE_CHANNEL_KEY || '';
-  const apiSecret = p.apiSecret || process.env.PORTONE_API_SECRET || '';
-  const webhookSecret = p.webhookSecret || process.env.PORTONE_WEBHOOK_SECRET || '';
-  return { storeId, channelKey, apiSecret, webhookSecret, live: !!(storeId && channelKey && apiSecret) };
+  const storeId = process.env.PORTONE_STORE_ID || p.storeId || '';
+  const channelKey = process.env.PORTONE_CHANNEL_KEY || p.channelKey || '';
+  const tossChannelKey = process.env.PORTONE_TOSS_CHANNEL_KEY || p.tossChannelKey || '';
+  const paycoChannelKey = process.env.PORTONE_PAYCO_CHANNEL_KEY || p.paycoChannelKey || '';
+  const apiSecret = process.env.PORTONE_API_SECRET || p.apiSecret || '';
+  const webhookSecret = process.env.PORTONE_WEBHOOK_SECRET || p.webhookSecret || '';
+  return { storeId, channelKey, tossChannelKey, paycoChannelKey, apiSecret, webhookSecret, live: !!(storeId && channelKey && apiSecret) };
 }
 
 export const getGeminiKey = () => getSettings().ai.geminiApiKey || process.env.GEMINI_API_KEY || '';
@@ -193,18 +202,34 @@ const MASK = '••••••••';
 /** 관리자 화면 전달용 — 비밀값 마스킹 */
 export function adminSettingsView() {
   const s = getSettings();
+  const p = getPortOne();
   const mask = (v: string) => (v ? MASK : '');
   return {
     ...s,
-    portone: { ...s.portone, apiSecret: mask(s.portone.apiSecret), webhookSecret: mask(s.portone.webhookSecret) },
+    portone: {
+      storeId: p.storeId,
+      channelKey: p.channelKey,
+      tossChannelKey: p.tossChannelKey,
+      paycoChannelKey: p.paycoChannelKey,
+      apiSecret: mask(p.apiSecret),
+      webhookSecret: mask(p.webhookSecret),
+    },
     firebase: { ...s.firebase, privateKey: mask(s.firebase.privateKey) },
     ai: { geminiApiKey: mask(s.ai.geminiApiKey) },
     admin: undefined,
     env: {
-      portoneFromEnv: !s.portone.apiSecret && !!process.env.PORTONE_API_SECRET,
+      portoneFromEnv: !!(process.env.PORTONE_API_SECRET || process.env.PORTONE_STORE_ID || process.env.PORTONE_CHANNEL_KEY),
+      portoneKeys: {
+        storeId: !!process.env.PORTONE_STORE_ID,
+        channelKey: !!process.env.PORTONE_CHANNEL_KEY,
+        tossChannelKey: !!process.env.PORTONE_TOSS_CHANNEL_KEY,
+        paycoChannelKey: !!process.env.PORTONE_PAYCO_CHANNEL_KEY,
+        apiSecret: !!process.env.PORTONE_API_SECRET,
+        webhookSecret: !!process.env.PORTONE_WEBHOOK_SECRET,
+      },
       geminiFromEnv: !s.ai.geminiApiKey && !!process.env.GEMINI_API_KEY,
     },
-    portoneLive: getPortOne().live,
+    portoneLive: p.live,
   };
 }
 
@@ -228,6 +253,8 @@ export function applyAdminSettings(input: any) {
     portone: {
       storeId: String(input.portone?.storeId ?? s.portone.storeId).trim(),
       channelKey: String(input.portone?.channelKey ?? s.portone.channelKey).trim(),
+      tossChannelKey: String(input.portone?.tossChannelKey ?? s.portone.tossChannelKey).trim(),
+      paycoChannelKey: String(input.portone?.paycoChannelKey ?? s.portone.paycoChannelKey).trim(),
       apiSecret: keep(input.portone?.apiSecret, s.portone.apiSecret).trim(),
       webhookSecret: keep(input.portone?.webhookSecret, s.portone.webhookSecret).trim(),
     },

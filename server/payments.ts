@@ -90,7 +90,17 @@ export function trackingUrl(courierCode?: string, trackingNo?: string) {
 export function registerPaymentRoutes(app: Express) {
   app.get('/api/payments/config', (_req, res) => {
     const p = getPortOne();
-    res.json(p.live ? { mode: 'portone', storeId: p.storeId, channelKey: p.channelKey } : { mode: 'mock' });
+    res.json(
+      p.live
+        ? {
+            mode: 'portone',
+            storeId: p.storeId,
+            channelKey: p.channelKey,
+            ...(p.tossChannelKey ? { tossChannelKey: p.tossChannelKey } : {}),
+            ...(p.paycoChannelKey ? { paycoChannelKey: p.paycoChannelKey } : {}),
+          }
+        : { mode: 'mock' },
+    );
   });
 
   app.post('/api/orders/prepare', async (req: Request, res: Response) => {
@@ -144,7 +154,15 @@ export function registerPaymentRoutes(app: Express) {
         orderId: order.orderId,
         orderName: order.orderName,
         totalAmount: order.totalAmount,
-        config: live ? { mode: 'portone', storeId: p.storeId, channelKey: p.channelKey } : { mode: 'mock' },
+        config: live
+          ? {
+              mode: 'portone',
+              storeId: p.storeId,
+              channelKey: p.channelKey,
+              ...(p.tossChannelKey ? { tossChannelKey: p.tossChannelKey } : {}),
+              ...(p.paycoChannelKey ? { paycoChannelKey: p.paycoChannelKey } : {}),
+            }
+          : { mode: 'mock' },
       });
     } catch (e: any) {
       console.error('[orders/prepare]', e);
