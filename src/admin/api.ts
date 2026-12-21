@@ -57,8 +57,15 @@ export interface AdminSettings {
     channelKey: string;
     tossChannelKey?: string;
     paycoChannelKey?: string;
+    identityChannelKey?: string;
     apiSecret: string;
     webhookSecret: string;
+  };
+  socialAuth?: {
+    kakaoClientId: string;
+    kakaoClientSecret: string;
+    naverClientId: string;
+    naverClientSecret: string;
   };
   firebase: {
     storage: 'local' | 'firestore';
@@ -80,6 +87,7 @@ export interface AdminSettings {
       channelKey: boolean;
       tossChannelKey: boolean;
       paycoChannelKey: boolean;
+      identityChannelKey?: boolean;
       apiSecret: boolean;
       webhookSecret: boolean;
     };

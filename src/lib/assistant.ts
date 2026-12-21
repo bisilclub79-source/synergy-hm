@@ -1,6 +1,7 @@
 import type { CatalogItem, ConcernTag, ShopConfig, StoreFaq } from '../types';
 import type { Lang } from '../i18n';
 import { getDefaultCautions } from '../catalog';
+import { getVisiblePrices } from './pricing';
 
 /**
  * AI 모델 없이 동작하는 규칙 기반 "제품 검색" 응답 엔진
@@ -157,6 +158,7 @@ export function answerQuestion(question: string, ctx: {
   config: ShopConfig;
   lang: Lang;
   concernLabels: Record<ConcernTag, string>;
+  isMember?: boolean;
 }): AssistantReply {
   const L = T[ctx.lang];
   const q = question.trim();
@@ -216,7 +218,24 @@ export function answerQuestion(question: string, ctx: {
     const sections: string[] = [];
     const want = (k: Exclude<keyof typeof INTENTS, 'claims'>) => specific.includes(k);
     if (want('price')) {
-      sections.push(p.status === 'soldout' ? L.soldOut(p.name) : p.price > 0 ? L.price(p.name, won(p.price), p.spec) : L.priceUnknown(p.name));
+      if (p.status === 'soldout') {
+        sections.push(L.soldOut(p.name));
+      } else if (p.price > 0) {
+        const pi = getVisiblePrices(p, Boolean(ctx.isMember), ctx.config.pricingDisplay);
+        if (ctx.lang === 'ko' && pi.showRetail && pi.showMember) {
+          sections.push(
+            `${p.name}의 일반가는 ${won(pi.retailPrice)}, 회원가는 ${won(pi.memberPrice)}입니다.${p.spec ? ` (규격: ${p.spec})` : ''}`,
+          );
+        } else if (ctx.lang === 'ko' && pi.showMember) {
+          sections.push(
+            `${p.name}의 회원가는 ${won(pi.memberPrice)}입니다.${p.spec ? ` (규격: ${p.spec})` : ''}`,
+          );
+        } else {
+          sections.push(L.price(p.name, won(pi.activePrice), p.spec));
+        }
+      } else {
+        sections.push(L.priceUnknown(p.name));
+      }
     }
     if (want('usage')) sections.push(`${L.usage(p.name)}\n${p.usage || '-'}`);
     if (want('ingredient')) {

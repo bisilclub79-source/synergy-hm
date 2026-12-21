@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, LogIn, X } from 'lucide-react';
+import { Check, LogIn, UserPlus, X } from 'lucide-react';
 import { useI18n, formatKRW } from '../i18n';
 import { useCart, resolveLines, summarize } from '../cart';
 import { useCatalog } from '../store/catalog';
-import { useAuth } from '../lib/auth';
+import { getPublicMemberEmail, useAuth } from '../lib/auth';
 import { displayName } from '../productNames';
 import { ProductVisual } from './ProductVisual';
+import { QuickAuthIconRows } from './AuthModal';
 import { PAY_METHODS, PayMethod, PaymentConfig, PaymentResult, getPaymentConfig, processPayment } from '../lib/payment';
 
 interface CheckoutProps {
@@ -59,7 +60,18 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   const { t, lang } = useI18n();
   const cart = useCart();
   const { products, config: shopConfig } = useCatalog();
-  const { user, profile, signInWithGoogle, updateProfile, busy: authBusy, error: authError } = useAuth();
+  const {
+    user,
+    profile,
+    isMember,
+    openAuthModal,
+    signInWithKoreanApp,
+    signInWithGoogle,
+    signInWithApple,
+    updateProfile,
+    busy: authBusy,
+    error: authError,
+  } = useAuth();
 
   const [config, setConfig] = useState<PaymentConfig | null>(null);
   const [form, setForm] = useState({ name: '', phone: '', email: '', zip: '', address1: '', address2: '', memo: '' });
@@ -71,7 +83,10 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   const [result, setResult] = useState<PaymentResult | null>(null);
 
   const open = !!cart.checkoutLines;
-  const resolved = useMemo(() => resolveLines(cart.checkoutLines ?? [], products), [cart.checkoutLines, products]);
+  const resolved = useMemo(
+    () => resolveLines(cart.checkoutLines ?? [], products, isMember),
+    [cart.checkoutLines, products, isMember],
+  );
   const sum = summarize(resolved, shopConfig.shipping, form.zip);
 
   const fallbackStoreId = shopConfig.portonePublic?.storeId || '';
@@ -99,9 +114,10 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   // Auto-fill form from Firebase user profile when opening Checkout or signing in
   useEffect(() => {
     if (!open || !user) return;
+    const publicEmail = getPublicMemberEmail(user, profile);
     setForm((prev) => ({
       name: prev.name || profile?.displayName || user.displayName || '',
-      email: prev.email || profile?.email || user.email || '',
+      email: prev.email || publicEmail,
       phone: prev.phone || profile?.phone || '',
       zip: prev.zip || profile?.shippingAddress?.zip || '',
       address1: prev.address1 || profile?.shippingAddress?.address1 || '',
@@ -127,7 +143,7 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) {
-      setError('주문 내역 보관 및 조회를 위해 먼저 Google 로그인을 진행해 주세요.');
+      setError('주문 내역 보관 및 조회를 위해 먼저 로그인 또는 간편가입을 진행해 주세요.');
       return;
     }
     if (!form.name || !form.phone || !form.email || !form.zip || !form.address1 || !agree) {
@@ -197,28 +213,54 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
           <form onSubmit={submit} className="flex-1 overflow-y-auto grid md:grid-cols-[1fr_340px]">
             <div className="p-6 space-y-7">
               {!user ? (
-                <div className="bg-brand-soft/60 border border-brand/25 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="bg-brand-soft/60 border border-brand/25 rounded-2xl p-5 space-y-3.5">
                   <div>
-                    <div className="text-sm font-bold text-gray-900">Google 로그인 후 주문하기</div>
+                    <div className="text-sm font-bold text-gray-900">로그인 또는 간편인증 후 주문하기</div>
                     <p className="text-xs text-gray-600 mt-1">
-                      로그인하면 주문 내역과 배송 정보가 계정에 안전하게 저장되어 언제든 배송 상태를 확인할 수 있습니다.
+                      아이디 로그인 또는 패스 · 카카오톡 · 네이버 · 토스 간편인증 후 주문하시면 배송 상태와 회원 등급 혜택이 안전하게 보관됩니다.
                     </p>
                     {authError && <p className="text-xs text-red-600 mt-1.5">{authError}</p>}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => signInWithGoogle()}
-                    disabled={authBusy}
-                    className="shrink-0 h-11 px-5 rounded-xl bg-gray-900 text-white text-sm font-bold hover:bg-black flex items-center justify-center gap-2 disabled:opacity-50"
-                  >
-                    <LogIn className="w-4 h-4" />
-                    {authBusy ? '로그인 중…' : 'Google로 로그인'}
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal('login')}
+                      disabled={authBusy}
+                      className="h-10 px-4 rounded-xl bg-brand text-white text-xs font-bold hover:bg-brand-dark flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      아이디 로그인
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal('signup')}
+                      disabled={authBusy}
+                      className="h-10 px-4 rounded-xl border border-brand/40 bg-white text-brand-dark text-xs font-bold hover:bg-brand-soft flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      회원가입
+                    </button>
+                  </div>
+                  <div className="pt-2 border-t border-brand/15 bg-white/80 rounded-xl p-3">
+                    <QuickAuthIconRows
+                      busy={authBusy}
+                      compact
+                      onSelectKorean={(p) => signInWithKoreanApp(p)}
+                      onSelectGoogle={() => signInWithGoogle()}
+                      onSelectApple={() => signInWithApple()}
+                    />
+                  </div>
                 </div>
               ) : (
-                <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-4 py-3 flex items-center justify-between text-xs text-emerald-900">
-                  <span><b>{profile?.displayName || user.displayName}</b> ({user.email}) 계정으로 주문합니다.</span>
-                  <span className="font-semibold text-emerald-700">Firestore 연동됨</span>
+                <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-4 py-3 flex items-center justify-between gap-2 text-xs text-emerald-900">
+                  <span className="truncate">
+                    <b>{profile?.displayName || user.displayName || profile?.memberId || '회원'}</b>
+                    {profile?.memberId ? ` (@${profile.memberId})` : ''}
+                    {getPublicMemberEmail(user, profile) ? ` · ${getPublicMemberEmail(user, profile)}` : ''}
+                  </span>
+                  <span className={`font-bold shrink-0 ${isMember ? 'text-brand-dark' : 'text-gray-700'}`}>
+                    {isMember ? '회원 자격 · 회원가 적용' : '비회원 · 일반가 적용'}
+                  </span>
                 </div>
               )}
 
@@ -300,13 +342,27 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-medium text-gray-900 line-clamp-2">{displayName(l.product, lang)}</p>
-                      <p className="text-[11px] text-gray-400">{formatKRW(l.product.price)} × {l.qty}</p>
+                      <p className="text-[11px] text-gray-400 tabular-nums">
+                        {isMember && l.unitPrice < l.product.price && (
+                          <span className="line-through mr-1">{formatKRW(l.product.price)}</span>
+                        )}
+                        <span className={isMember && l.unitPrice < l.product.price ? 'text-brand-dark font-semibold' : ''}>
+                          {formatKRW(l.unitPrice)}
+                        </span>{' '}
+                        × {l.qty}
+                      </p>
                     </div>
-                    <span className="text-xs font-bold text-gray-900">{formatKRW(l.lineTotal)}</span>
+                    <span className="text-xs font-bold text-gray-900 tabular-nums">{formatKRW(l.lineTotal)}</span>
                   </li>
                 ))}
               </ul>
               <div className="space-y-2 text-sm border-t border-gray-200 pt-4">
+                <div className="flex justify-between text-xs text-gray-500">
+                  <span>적용 가격 자격</span>
+                  <span className={isMember ? 'font-bold text-brand-dark' : 'font-medium text-gray-700'}>
+                    {isMember ? '회원 (회원가 적용)' : '비회원 (일반가 적용)'}
+                  </span>
+                </div>
                 <div className="flex justify-between text-gray-600"><span>{t.cart.subtotal}</span><span>{formatKRW(sum.subtotal)}</span></div>
                 <div className="flex justify-between text-gray-600"><span>{t.cart.shipping}</span><span>{sum.shipping === 0 ? t.cart.free : formatKRW(sum.shipping)}</span></div>
                 <div className="flex justify-between font-bold text-gray-900 pt-2"><span>{t.cart.total}</span><span className="text-xl text-brand-dark">{formatKRW(sum.total)}</span></div>

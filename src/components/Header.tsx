@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, ComponentType, HTMLAttributes } from 'react';
-import { ChevronDown, ShieldCheck, User } from 'lucide-react';
+import { ChevronDown, LogIn, ShieldCheck, User } from 'lucide-react';
 import KR from 'country-flag-icons/react/3x2/KR';
 import US from 'country-flag-icons/react/3x2/US';
 import CN from 'country-flag-icons/react/3x2/CN';
@@ -92,38 +92,45 @@ function LanguageSelect() {
 function UnifiedAccountCartButton() {
   const { t, lang } = useI18n();
   const cart = useCart();
-  const { user, profile, authReady } = useAuth();
+  const { user, profile, authReady, openAuthModal } = useAuth();
   const isKo = lang === 'ko';
 
+  if (!authReady) {
+    return <div className="h-10 w-10 shrink-0" aria-hidden="true" />;
+  }
+
+  if (!user) {
+    return (
+      <button
+        type="button"
+        onClick={() => openAuthModal('login')}
+        className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full border border-gray-300 bg-white hover:bg-gray-50 text-xs sm:text-sm font-bold text-gray-800 transition-colors whitespace-nowrap cursor-pointer"
+      >
+        <LogIn className="w-3.5 h-3.5 text-brand shrink-0" />
+        <span>{isKo ? '로그인 · 회원가입' : 'Sign in'}</span>
+      </button>
+    );
+  }
+
   const name =
-    profile?.displayName || user?.displayName || user?.email?.split('@')[0] || (isKo ? '회원' : 'Account');
+    profile?.displayName || user.displayName || (isKo ? '회원' : 'Account');
 
   return (
     <button
       type="button"
       onClick={cart.open}
-      title={
-        user
-          ? `${name} · ${t.header.cart}`
-          : `${isKo ? '로그인' : 'Sign in'} · ${t.header.cart}`
-      }
-      aria-label={
-        user
-          ? `${name} · ${t.header.cart} (${cart.count})`
-          : `${isKo ? '로그인' : 'Sign in'} · ${t.header.cart} (${cart.count})`
-      }
+      title={`${name} · ${isKo ? '내 정보 · 장바구니 · 주문조회' : t.header.cart}`}
+      aria-label={`${name} · ${t.header.cart} (${cart.count})`}
       className="relative h-10 w-10 flex items-center justify-center rounded-full bg-gray-900 text-white hover:bg-black transition-colors shrink-0 cursor-pointer"
     >
       <User className="w-[18px] h-[18px] shrink-0" />
 
-      {authReady && user && cart.count === 0 && (
+      {cart.count === 0 ? (
         <span
           aria-hidden="true"
           className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
         />
-      )}
-
-      {cart.count > 0 && (
+      ) : (
         <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-brand text-white text-[10px] font-bold flex items-center justify-center tabular-nums ring-2 ring-white">
           {cart.count}
         </span>

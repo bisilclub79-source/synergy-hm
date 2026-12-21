@@ -14,33 +14,43 @@ import {
   type CatalogMeta,
   type StorageMigrationProgress,
 } from '../lib/firestoreStore';
+import { DEFAULT_PRICING_DISPLAY } from '../lib/pricing';
 import { isFirebaseStorageUrl, STORAGE_RULES_SNIPPET } from '../lib/firebaseStorage';
 import { FirebaseSyncPanel } from '../components/FirebaseSyncPanel';
 
 const inputCls = 'w-full h-10 px-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
 const textareaCls = 'w-full p-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
 
-type Tab = 'firebase' | 'portone' | 'shop' | 'assistant';
+export type SettingsTab = 'firebase' | 'pricing' | 'portone' | 'shop' | 'assistant';
 
 interface PortOneForm {
   storeId: string;
   channelKey: string;
   tossChannelKey: string;
   paycoChannelKey: string;
+  identityChannelKey: string;
   apiSecret: string;
   webhookSecret: string;
   live: boolean;
   fromEnv: boolean;
 }
 
-export function SettingsPage() {
+interface SocialAuthForm {
+  kakaoClientId: string;
+  kakaoClientSecret: string;
+  naverClientId: string;
+  naverClientSecret: string;
+}
+
+export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: SettingsTab }) {
   const { user } = useAuth();
   const [s, setS] = useState<FullShopSettings | null>(null);
   const [meta, setMeta] = useState<CatalogMeta | null>(null);
   const [stats, setStats] = useState({ total: 0, storage: 0 });
-  const [tab, setTab] = useState<Tab>('firebase');
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedRedirect, setCopiedRedirect] = useState(false);
   const [migProgress, setMigProgress] = useState<StorageMigrationProgress | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [portone, setPortone] = useState<PortOneForm>({
@@ -48,10 +58,17 @@ export function SettingsPage() {
     channelKey: '',
     tossChannelKey: '',
     paycoChannelKey: '',
+    identityChannelKey: '',
     apiSecret: '',
     webhookSecret: '',
     live: false,
     fromEnv: false,
+  });
+  const [socialAuth, setSocialAuth] = useState<SocialAuthForm>({
+    kakaoClientId: '',
+    kakaoClientSecret: '',
+    naverClientId: '',
+    naverClientSecret: '',
   });
 
   const loadAll = () => {
@@ -74,16 +91,24 @@ export function SettingsPage() {
         const channelKey = res?.portone?.channelKey || pub?.channelKey || '';
         const tossChannelKey = res?.portone?.tossChannelKey || pub?.tossChannelKey || '';
         const paycoChannelKey = res?.portone?.paycoChannelKey || pub?.paycoChannelKey || '';
+        const identityChannelKey = res?.portone?.identityChannelKey || pub?.identityChannelKey || '';
         const live = Boolean(res?.portoneLive || (storeId && channelKey));
         setPortone({
           storeId,
           channelKey,
           tossChannelKey,
           paycoChannelKey,
+          identityChannelKey,
           apiSecret: res?.portone?.apiSecret || '',
           webhookSecret: res?.portone?.webhookSecret || '',
           live,
           fromEnv: Boolean(res?.env?.portoneFromEnv),
+        });
+        setSocialAuth({
+          kakaoClientId: res?.socialAuth?.kakaoClientId || '',
+          kakaoClientSecret: res?.socialAuth?.kakaoClientSecret || '',
+          naverClientId: res?.socialAuth?.naverClientId || '',
+          naverClientSecret: res?.socialAuth?.naverClientSecret || '',
         });
       })
       .catch((e) => setMsg({ ok: false, text: e.message }));
@@ -171,14 +196,22 @@ export function SettingsPage() {
           channelKey: portone.channelKey.trim(),
           tossChannelKey: portone.tossChannelKey.trim(),
           paycoChannelKey: portone.paycoChannelKey.trim(),
+          identityChannelKey: portone.identityChannelKey.trim(),
           apiSecret: portone.apiSecret.trim(),
           webhookSecret: portone.webhookSecret.trim(),
+        },
+        socialAuth: {
+          kakaoClientId: socialAuth.kakaoClientId.trim(),
+          kakaoClientSecret: socialAuth.kakaoClientSecret.trim(),
+          naverClientId: socialAuth.naverClientId.trim(),
+          naverClientSecret: socialAuth.naverClientSecret.trim(),
         },
       });
       const storeId = res.portone?.storeId || portone.storeId.trim();
       const channelKey = res.portone?.channelKey || portone.channelKey.trim();
       const tossChannelKey = res.portone?.tossChannelKey || portone.tossChannelKey.trim();
       const paycoChannelKey = res.portone?.paycoChannelKey || portone.paycoChannelKey.trim();
+      const identityChannelKey = res.portone?.identityChannelKey || portone.identityChannelKey.trim();
       const clientLive = Boolean(storeId && channelKey);
 
       const updatedShop = await saveShopSettingsFirestore({
@@ -189,6 +222,7 @@ export function SettingsPage() {
           channelKey,
           ...(tossChannelKey ? { tossChannelKey } : {}),
           ...(paycoChannelKey ? { paycoChannelKey } : {}),
+          ...(identityChannelKey ? { identityChannelKey } : {}),
         },
       });
       setS(updatedShop);
@@ -198,19 +232,27 @@ export function SettingsPage() {
         channelKey,
         tossChannelKey,
         paycoChannelKey,
+        identityChannelKey,
         apiSecret: res.portone?.apiSecret || '',
         webhookSecret: res.portone?.webhookSecret || '',
         live: Boolean(res.portoneLive || clientLive),
         fromEnv: Boolean(res.env?.portoneFromEnv),
       });
+      setSocialAuth({
+        kakaoClientId: res.socialAuth?.kakaoClientId || '',
+        kakaoClientSecret: res.socialAuth?.kakaoClientSecret || '',
+        naverClientId: res.socialAuth?.naverClientId || '',
+        naverClientSecret: res.socialAuth?.naverClientSecret || '',
+      });
       setMsg({
         ok: true,
-        text: clientLive
-          ? 'PortOne V2 키가 서버 및 Firestore에 동기화되었습니다. PC·모바일 배포 주소에서도 실제 PortOne V2 결제창이 열립니다.'
-          : '저장되었습니다. (Store ID와 기본 Channel Key를 입력해야 PortOne 결제창이 열립니다.)',
+        text:
+          clientLive || identityChannelKey
+            ? '결제 및 간편인증(PASS · 카카오 · 네이버 · 토스) 설정이 서버와 Firestore에 동기화되었습니다.'
+            : '저장되었습니다. (Store ID와 Channel Key를 입력하면 결제·간편인증 창이 활성화됩니다.)',
       });
     } catch (e: any) {
-      setMsg({ ok: false, text: e?.message || 'PortOne 설정 저장에 실패했습니다.' });
+      setMsg({ ok: false, text: e?.message || 'PortOne · 간편인증 설정 저장에 실패했습니다.' });
     } finally {
       setBusy(false);
     }
@@ -229,12 +271,15 @@ export function SettingsPage() {
     }
   };
 
-  const tabs: { id: Tab; label: string }[] = [
+  const tabs: { id: SettingsTab; label: string }[] = [
     { id: 'firebase', label: 'Firebase Firestore · Storage 연동' },
-    { id: 'portone', label: '결제 · PortOne V2' },
+    { id: 'pricing', label: '회원 · 가격 표시 설정' },
+    { id: 'portone', label: '결제 · 간편인증 (PortOne · SNS)' },
     { id: 'shop', label: '쇼핑몰 기본 정보' },
     { id: 'assistant', label: '제품 검색 · FAQ' },
   ];
+
+  const pricingDisplay = s.pricingDisplay ?? DEFAULT_PRICING_DISPLAY;
 
   return (
     <div className="space-y-5">
@@ -398,6 +443,166 @@ export function SettingsPage() {
         </div>
       )}
 
+      {tab === 'pricing' && (
+        <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-6">
+          <div>
+            <h2 className="text-base font-bold text-gray-900">회원 · 비회원 가격 표시 정책 설정</h2>
+            <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+              관리자 → <b>고객관리</b>에서 부여한 <b>회원 / 비회원</b> 자격(정기구독 유무와 별개)에 따라 쇼핑몰 화면에 일반가와 회원가를 어떻게 표시할지 선택합니다. 실제 결제 단가는 항상 회원은 회원가, 비회원은 일반가로 적용됩니다.
+            </p>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-5">
+            {/* 비회원 표시 설정 */}
+            <div className="rounded-2xl border border-gray-200 p-5 space-y-3 bg-gray-50/50">
+              <div>
+                <div className="text-xs font-bold text-gray-400 uppercase tracking-wider">GUEST VIEW</div>
+                <h3 className="text-sm font-bold text-gray-900 mt-0.5">비회원에게 표시할 가격</h3>
+              </div>
+              <div className="space-y-2.5">
+                {([
+                  {
+                    value: 'retail_only' as const,
+                    title: '일반가만 표시',
+                    desc: '비회원(미로그인 또는 비회원 자격)에게는 일반가만 깔끔하게 노출합니다.',
+                  },
+                  {
+                    value: 'both' as const,
+                    title: '일반가 · 회원가 모두 표시',
+                    desc: '비회원에게도 일반가와 함께 회원가를 표시해 회원 할인 혜택을 안내합니다.',
+                  },
+                ]).map((opt) => {
+                  const selected = pricingDisplay.guestView === opt.value;
+                  return (
+                    <label
+                      key={opt.value}
+                      className={`block rounded-xl border p-3.5 cursor-pointer transition-colors ${
+                        selected
+                          ? 'border-gray-900 bg-white ring-1 ring-gray-900/10'
+                          : 'border-gray-200 bg-white hover:border-gray-300'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="radio"
+                          name="guestView"
+                          checked={selected}
+                          onChange={() =>
+                            setS({
+                              ...s,
+                              pricingDisplay: { ...pricingDisplay, guestView: opt.value },
+                            })
+                          }
+                          className="mt-1 accent-gray-900"
+                        />
+                        <div>
+                          <div className="text-sm font-bold text-gray-900">{opt.title}</div>
+                          <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">{opt.desc}</p>
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 회원 표시 설정 */}
+            <div className="rounded-2xl border border-brand/25 p-5 space-y-3 bg-brand-soft/20">
+              <div>
+                <div className="text-xs font-bold text-brand-dark uppercase tracking-wider">MEMBER VIEW</div>
+                <h3 className="text-sm font-bold text-gray-900 mt-0.5">회원에게 표시할 가격</h3>
+              </div>
+              <div className="space-y-2.5">
+                {([
+                  {
+                    value: 'member_only' as const,
+                    title: '회원가만 표시',
+                    desc: '회원 자격이 부여된 고객에게는 적용되는 회원가만 단독으로 표시합니다. (회원가 미설정 제품은 일반가 표시)',
+                  },
+                  {
+                    value: 'both' as const,
+                    title: '일반가 · 회원가 모두 표시',
+                    desc: '회원에게 일반가(참고가)와 회원가를 함께 표시해 할인 혜택을 보여줍니다.',
+                  },
+                ]).map((opt) => {
+                  const selected = pricingDisplay.memberView === opt.value;
+                  return (
+                    <label
+                      key={opt.value}
+                      className={`block rounded-xl border p-3.5 cursor-pointer transition-colors ${
+                        selected
+                          ? 'border-brand bg-white ring-1 ring-brand/20'
+                          : 'border-gray-200 bg-white hover:border-brand/40'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="radio"
+                          name="memberView"
+                          checked={selected}
+                          onChange={() =>
+                            setS({
+                              ...s,
+                              pricingDisplay: { ...pricingDisplay, memberView: opt.value },
+                            })
+                          }
+                          className="mt-1 accent-brand"
+                        />
+                        <div>
+                          <div className="text-sm font-bold text-gray-900">{opt.title}</div>
+                          <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">{opt.desc}</p>
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Preview */}
+          <div className="rounded-2xl border border-gray-200 bg-gray-50 p-5 space-y-3">
+            <div className="text-xs font-bold text-gray-500">쇼핑몰 화면 미리보기 (예: 일반가 100,000원 / 회원가 80,000원)</div>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-1.5">
+                <div className="text-xs font-semibold text-gray-500">비회원 고객 화면</div>
+                {pricingDisplay.guestView === 'both' ? (
+                  <div className="space-y-0.5 tabular-nums">
+                    <div className="text-base font-extrabold text-gray-900">일반가 100,000원</div>
+                    <div className="text-xs font-bold text-brand-dark">회원가 80,000원</div>
+                  </div>
+                ) : (
+                  <div className="text-base font-extrabold text-gray-900 tabular-nums">일반가 100,000원</div>
+                )}
+              </div>
+
+              <div className="bg-white rounded-xl border border-brand/30 p-4 space-y-1.5">
+                <div className="text-xs font-semibold text-brand-dark">회원 자격 고객 화면</div>
+                {pricingDisplay.memberView === 'both' ? (
+                  <div className="space-y-0.5 tabular-nums">
+                    <div className="text-xs text-gray-400 line-through">일반가 100,000원</div>
+                    <div className="text-base font-extrabold text-brand-dark">회원가 80,000원 (20%↓)</div>
+                  </div>
+                ) : (
+                  <div className="text-base font-extrabold text-brand-dark tabular-nums">회원가 80,000원</div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => saveSettings(s, '회원 · 가격 표시 설정이 Firestore에 저장되었습니다.')}
+              disabled={busy}
+              className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50"
+            >
+              가격 표시 설정 저장
+            </button>
+          </div>
+        </div>
+      )}
+
       {tab === 'portone' && (
         <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -467,6 +672,19 @@ export function SettingsPage() {
                 placeholder="channel-key-... (페이코 간편결제 채널 추가 시)"
               />
             </Field>
+            <div className="sm:col-span-2 rounded-xl border border-brand/30 bg-brand-soft/40 p-4 space-y-2">
+              <Field label="통합 간편인증 · 본인인증 Channel Key (PASS · 카카오톡 · 네이버 · 토스 일괄 활성화)">
+                <input
+                  className={`${inputCls} font-mono`}
+                  value={portone.identityChannelKey}
+                  onChange={e => setPortone({ ...portone, identityChannelKey: e.target.value })}
+                  placeholder="channel-key-... (KG이니시스 통합인증 / 다날 본인인증 채널 키)"
+                />
+              </Field>
+              <p className="text-[11px] text-gray-600 leading-relaxed">
+                포트원 콘솔 → <b>결제 연동 → 연동 관리 → + 채널 추가(V2)</b>에서 <b>KG이니시스(통합인증)</b> 또는 <b>다날(본인인증)</b> 채널 1개만 추가해 위 칸에 넣으면 <b>PASS · 카카오톡 · 네이버 · 토스</b> 앱 간편인증 가입·로그인이 한 번에 모두 켜집니다.
+              </p>
+            </div>
             <Field label="V2 API Secret">
               <input
                 type="password"
@@ -487,6 +705,68 @@ export function SettingsPage() {
             </Field>
           </div>
 
+          <div className="border-t border-gray-200 pt-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-gray-900">
+                  카카오 로그인 · 네이버 로그인 직접 OAuth 연동 (선택)
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  위 PortOne 통합인증 채널 대신(또는 함께) 카카오·네이버 개발자센터 OAuth 앱을 직접 연결할 때 입력합니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(`${window.location.origin}/auth/callback`);
+                  setCopiedRedirect(true);
+                  setTimeout(() => setCopiedRedirect(false), 2000);
+                }}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-gray-200 bg-gray-50 text-xs font-semibold text-gray-700 hover:bg-gray-100"
+              >
+                {copiedRedirect ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedRedirect ? 'Redirect URI 복사됨' : `Redirect URI 복사 (${window.location.origin}/auth/callback)`}
+              </button>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-4">
+              <Field label="카카오 REST API 키 (Client ID)">
+                <input
+                  className={`${inputCls} font-mono`}
+                  value={socialAuth.kakaoClientId}
+                  onChange={e => setSocialAuth({ ...socialAuth, kakaoClientId: e.target.value })}
+                  placeholder="카카오 개발자센터 REST API 키"
+                />
+              </Field>
+              <Field label="카카오 Client Secret (사용 시 선택)">
+                <input
+                  type="password"
+                  className={`${inputCls} font-mono`}
+                  value={socialAuth.kakaoClientSecret}
+                  onChange={e => setSocialAuth({ ...socialAuth, kakaoClientSecret: e.target.value })}
+                  placeholder="카카오 보안 Client Secret"
+                />
+              </Field>
+              <Field label="네이버 Client ID">
+                <input
+                  className={`${inputCls} font-mono`}
+                  value={socialAuth.naverClientId}
+                  onChange={e => setSocialAuth({ ...socialAuth, naverClientId: e.target.value })}
+                  placeholder="네이버 개발자센터 Client ID"
+                />
+              </Field>
+              <Field label="네이버 Client Secret">
+                <input
+                  type="password"
+                  className={`${inputCls} font-mono`}
+                  value={socialAuth.naverClientSecret}
+                  onChange={e => setSocialAuth({ ...socialAuth, naverClientSecret: e.target.value })}
+                  placeholder="네이버 개발자센터 Client Secret"
+                />
+              </Field>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <button
               type="button"
@@ -503,7 +783,7 @@ export function SettingsPage() {
               disabled={busy}
               className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50"
             >
-              PortOne 설정 저장
+              결제 · 간편인증 설정 저장
             </button>
           </div>
         </div>

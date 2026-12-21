@@ -104,8 +104,13 @@ export function registerPaymentRoutes(app: Express) {
             channelKey: p.channelKey,
             ...(p.tossChannelKey ? { tossChannelKey: p.tossChannelKey } : {}),
             ...(p.paycoChannelKey ? { paycoChannelKey: p.paycoChannelKey } : {}),
+            ...(p.identityChannelKey ? { identityChannelKey: p.identityChannelKey } : {}),
           }
-        : { mode: 'mock' },
+        : {
+            mode: 'mock',
+            ...(p.storeId ? { storeId: p.storeId } : {}),
+            ...(p.identityChannelKey ? { identityChannelKey: p.identityChannelKey } : {}),
+          },
     );
   });
 

@@ -14,6 +14,7 @@ import { ProductSearch } from './components/ProductSearch';
 import { CartDrawer } from './components/CartDrawer';
 import { Checkout } from './components/Checkout';
 import { OrderLookup } from './components/OrderLookup';
+import { AuthModal } from './components/AuthModal';
 import { FirebaseSyncPanel } from './components/FirebaseSyncPanel';
 import { StoreFooter } from './components/StoreFooter';
 import { categories } from './data';
@@ -308,6 +309,7 @@ export default function App() {
       <CartDrawer onOpenProfile={() => setProfileOpen(true)} />
       <Checkout externalResult={redirectResult} onCloseResult={() => setRedirectResult(null)} />
       <OrderLookup open={profileOpen} onClose={() => setProfileOpen(false)} />
+      <AuthModal />
       <ProductSearch
         open={searchOpen}
         onOpenChange={setSearchOpen}

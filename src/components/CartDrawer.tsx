@@ -14,7 +14,7 @@ import {
 import { useI18n, formatKRW } from '../i18n';
 import { useCart } from '../cart';
 import { useCatalog } from '../store/catalog';
-import { useAuth } from '../lib/auth';
+import { getPublicMemberEmail, useAuth } from '../lib/auth';
 import { fetchMyOrdersFirestore } from '../lib/firestoreStore';
 import { displayName } from '../productNames';
 import type { OrderRecord, OrderStatus } from '../types';
@@ -32,10 +32,10 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
     user,
     profile,
     isAdmin,
-    signInWithGoogle,
+    isMember,
+    openAuthModal,
     signOut,
     busy: authBusy,
-    error: authError,
   } = useAuth();
 
   const [tab, setTab] = useState<'cart' | 'orders'>('cart');
@@ -45,8 +45,9 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
 
   const uid = user?.uid ?? null;
   const isKo = lang === 'ko';
+  const publicEmail = getPublicMemberEmail(user, profile);
   const memberName =
-    profile?.displayName || user?.displayName || user?.email?.split('@')[0] || '회원';
+    profile?.displayName || user?.displayName || (publicEmail ? publicEmail.split('@')[0] : '') || '회원';
 
   useEffect(() => {
     if (!cart.isOpen) return;
@@ -102,32 +103,58 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
         {/* Integrated Account / Login Strip */}
         <div className="px-6 py-3.5 border-b border-gray-200 bg-gray-50/80 shrink-0">
           {!user ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-3">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span className="w-8 h-8 rounded-full bg-white border border-gray-200 flex items-center justify-center text-gray-500 shrink-0">
                     <User className="w-4 h-4" />
                   </span>
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-gray-900 truncate">
-                      {isKo ? '회원 로그인' : 'Member Sign In'}
+                      {isKo ? '회원 로그인 · 간편가입' : 'Sign In / Sign Up'}
                     </div>
                     <div className="text-[11px] text-gray-500 truncate">
-                      {isKo ? '주문조회 · 회원등급 · 배송지 관리' : 'Orders, tier & saved address'}
+                      {isKo ? '패스 · 카톡 · 네이버 · 토스 간편인증 지원' : 'Korean app quick verification'}
                     </div>
                   </div>
                 </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('login')}
+                    disabled={authBusy}
+                    className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-gray-900 text-white text-xs font-bold hover:bg-black disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>{isKo ? '로그인' : 'Sign in'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('signup')}
+                    disabled={authBusy}
+                    className="inline-flex items-center h-8 px-2.5 rounded-lg border border-brand/40 bg-white text-brand-dark text-xs font-bold hover:bg-brand-soft whitespace-nowrap cursor-pointer"
+                  >
+                    <span>{isKo ? '회원가입' : 'Join'}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 text-[11px] text-gray-500">
                 <button
                   type="button"
-                  onClick={() => signInWithGoogle()}
-                  disabled={authBusy}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-gray-900 text-white text-xs font-bold hover:bg-black disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => openAuthModal('findId')}
+                  className="hover:text-gray-900 hover:underline cursor-pointer"
                 >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>{authBusy ? (isKo ? '로그인 중…' : 'Signing in…') : (isKo ? 'Google 로그인' : 'Google Sign in')}</span>
+                  아이디 찾기
+                </button>
+                <span className="text-gray-300">·</span>
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('resetPw')}
+                  className="hover:text-gray-900 hover:underline cursor-pointer"
+                >
+                  비밀번호 찾기
                 </button>
               </div>
-              {authError && <p className="text-[11px] text-red-600">{authError}</p>}
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2">
@@ -154,10 +181,19 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
                 <div className="min-w-0">
                   <div className="flex items-center gap-1 text-sm font-bold text-gray-900 group-hover:text-brand-dark transition-colors">
                     <span className="truncate">{memberName}</span>
+                    {profile?.memberId && (
+                      <span className="text-[11px] font-mono font-normal text-gray-400 shrink-0">
+                        (@{profile.memberId})
+                      </span>
+                    )}
                     <ChevronRight className="w-3.5 h-3.5 text-gray-400 shrink-0" />
                   </div>
                   <div className="text-[11px] text-gray-500 truncate">
-                    {isKo ? '내 정보 · 회원등급 · 주소 관리' : 'Profile, tier & address'}
+                    <span className={isMember ? 'font-bold text-brand-dark' : 'font-medium text-gray-600'}>
+                      {isMember ? '회원 (회원가 적용)' : '비회원 (일반가 적용)'}
+                    </span>
+                    <span className="mx-1 text-gray-300">·</span>
+                    <span>{isKo ? '내 정보 · 주소 관리' : 'Profile & address'}</span>
                   </div>
                 </div>
               </button>
@@ -268,9 +304,24 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
                             {t.cart.remove}
                           </button>
                         </div>
-                        <p className="text-xs text-gray-400 mt-1 tabular-nums">
-                          {formatKRW(l.product.price)}
-                        </p>
+                        <div className="text-xs mt-1 tabular-nums flex items-center gap-1.5 flex-wrap">
+                          {isMember && l.unitPrice < l.product.price ? (
+                            <>
+                              <span className="text-gray-400 line-through">
+                                {formatKRW(l.product.price)}
+                              </span>
+                              <span className="font-bold text-brand-dark">
+                                회원가 {formatKRW(l.unitPrice)}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-gray-500">
+                              {isMember && l.product.memberPrice && l.product.memberPrice > 0
+                                ? `회원가 ${formatKRW(l.unitPrice)}`
+                                : `일반가 ${formatKRW(l.unitPrice)}`}
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center justify-between mt-3">
                           <div className="inline-flex items-center border border-gray-200 rounded-lg">
                             <button
@@ -306,6 +357,12 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
                       {t.cart.freeShippingNote(formatKRW(config.shipping.freeThreshold))}
                     </p>
                   )}
+                  <div className="flex justify-between text-xs text-gray-500 pb-1">
+                    <span>적용 가격 자격</span>
+                    <span className={isMember ? 'font-bold text-brand-dark' : 'font-medium text-gray-700'}>
+                      {isMember ? '회원 · 회원가 적용' : '비회원 · 일반가 적용'}
+                    </span>
+                  </div>
                   <div className="flex justify-between text-sm text-gray-600 tabular-nums">
                     <span>{t.cart.subtotal}</span>
                     <span>{formatKRW(cart.subtotal)}</span>
@@ -344,19 +401,28 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
                     로그인하고 주문 내역을 조회하세요
                   </h3>
                   <p className="text-xs text-gray-500 leading-relaxed max-w-xs">
-                    Google 계정으로 로그인하면 결제 완료된 주문 내역과 실시간 송장·배송 상태를 확인할 수 있습니다.
+                    아이디 로그인 또는 패스 · 카카오톡 · 네이버 · 토스 간편인증으로 주문 내역과 실시간 송장·배송 상태를 확인할 수 있습니다.
                   </p>
                 </div>
-                {authError && <p className="text-xs text-red-600">{authError}</p>}
-                <button
-                  type="button"
-                  onClick={() => signInWithGoogle()}
-                  disabled={authBusy}
-                  className="inline-flex items-center justify-center gap-2 h-11 px-6 rounded-xl bg-gray-900 text-white text-sm font-bold hover:bg-black disabled:opacity-50"
-                >
-                  <LogIn className="w-4 h-4" />
-                  {authBusy ? '로그인 중…' : 'Google 계정으로 로그인'}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('login')}
+                    disabled={authBusy}
+                    className="inline-flex items-center justify-center gap-2 h-11 px-5 rounded-xl bg-gray-900 text-white text-sm font-bold hover:bg-black disabled:opacity-50 cursor-pointer"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    로그인
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('signup')}
+                    disabled={authBusy}
+                    className="inline-flex items-center justify-center h-11 px-5 rounded-xl border border-gray-300 bg-white text-gray-800 text-sm font-bold hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    회원가입
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="space-y-4">

@@ -21,8 +21,16 @@ export interface Settings {
     channelKey: string;
     tossChannelKey: string;
     paycoChannelKey: string;
+    identityChannelKey: string;
     apiSecret: string;
     webhookSecret: string;
+  };
+  socialAuth: {
+    kakaoClientId: string;
+    kakaoClientSecret: string;
+    naverClientId: string;
+    naverClientSecret: string;
+    authHmacSecret: string;
   };
   firebase: {
     storage: 'local' | 'firestore';
@@ -98,7 +106,22 @@ export const DEFAULT_SETTINGS: Settings = {
     suggestions: ['피곤할 때 좋은 제품', '프로알지 먹는 방법', '눈 건강 제품 추천', '장 건강에 좋은 제품', '배송비는 얼마인가요?'],
     faqs: DEFAULT_FAQS,
   },
-  portone: { storeId: '', channelKey: '', tossChannelKey: '', paycoChannelKey: '', apiSecret: '', webhookSecret: '' },
+  portone: {
+    storeId: '',
+    channelKey: '',
+    tossChannelKey: '',
+    paycoChannelKey: '',
+    identityChannelKey: '',
+    apiSecret: '',
+    webhookSecret: '',
+  },
+  socialAuth: {
+    kakaoClientId: '',
+    kakaoClientSecret: '',
+    naverClientId: '',
+    naverClientSecret: '',
+    authHmacSecret: '',
+  },
   firebase: {
     storage: 'local',
     authMode: 'serviceAccount',
@@ -140,26 +163,68 @@ export function saveSettings(next: Settings) {
   fs.writeFileSync(FILE, JSON.stringify(next, null, 2), 'utf8');
 }
 
-/** 결제 키: Secrets/환경변수 우선, 없으면 관리자 로컬 설정 */
+/** 결제·본인인증 키: Secrets/환경변수 우선, 없으면 관리자 로컬 설정 */
 export function getPortOne() {
   const p = getSettings().portone;
-  const storeId = (process.env.PORTONE_STORE_ID || p.storeId || '').trim();
-  const channelKey = (process.env.PORTONE_CHANNEL_KEY || p.channelKey || '').trim();
-  const tossChannelKey = (process.env.PORTONE_TOSS_CHANNEL_KEY || p.tossChannelKey || '').trim();
-  const paycoChannelKey = (process.env.PORTONE_PAYCO_CHANNEL_KEY || p.paycoChannelKey || '').trim();
-  const apiSecret = (process.env.PORTONE_API_SECRET || p.apiSecret || '').trim();
-  const webhookSecret = (process.env.PORTONE_WEBHOOK_SECRET || p.webhookSecret || '').trim();
+  const storeId = (process.env['PORTONE_STORE_ID'] || p.storeId || '').trim();
+  const channelKey = (process.env['PORTONE_CHANNEL_KEY'] || p.channelKey || '').trim();
+  const tossChannelKey = (process.env['PORTONE_TOSS_CHANNEL_KEY'] || p.tossChannelKey || '').trim();
+  const paycoChannelKey = (process.env['PORTONE_PAYCO_CHANNEL_KEY'] || p.paycoChannelKey || '').trim();
+  const identityChannelKey = (process.env['PORTONE_IDENTITY_CHANNEL_KEY'] || p.identityChannelKey || '').trim();
+  const apiSecret = (process.env['PORTONE_API_SECRET'] || p.apiSecret || '').trim();
+  const webhookSecret = (process.env['PORTONE_WEBHOOK_SECRET'] || p.webhookSecret || '').trim();
   const clientLive = !!(storeId && channelKey);
+  const identityLive = !!(storeId && identityChannelKey && apiSecret);
   return {
     storeId,
     channelKey,
     tossChannelKey,
     paycoChannelKey,
+    identityChannelKey,
     apiSecret,
     webhookSecret,
     clientLive,
+    identityLive,
     live: !!(storeId && channelKey && apiSecret),
   };
+}
+
+/** 카카오·네이버 직접 OAuth 설정 (Secrets 우선, 없으면 관리자 설정) */
+export function getSocialAuth() {
+  const sa = getSettings().socialAuth;
+  const kakaoClientId = (process.env['KAKAO_CLIENT_ID'] || sa.kakaoClientId || '').trim();
+  const kakaoClientSecret = (process.env['KAKAO_CLIENT_SECRET'] || sa.kakaoClientSecret || '').trim();
+  const naverClientId = (process.env['NAVER_CLIENT_ID'] || sa.naverClientId || '').trim();
+  const naverClientSecret = (process.env['NAVER_CLIENT_SECRET'] || sa.naverClientSecret || '').trim();
+  return {
+    kakaoClientId,
+    kakaoClientSecret,
+    naverClientId,
+    naverClientSecret,
+    kakaoEnabled: !!kakaoClientId,
+    naverEnabled: !!(naverClientId && naverClientSecret),
+  };
+}
+
+/** 간편인증 서버 전용 서명 키 (외부 노출 금지) */
+let volatileHmacFallback: string | null = null;
+export function getAuthHmacKey(): string {
+  const envKey = (process.env['PORTONE_API_SECRET'] || '').trim();
+  if (envKey) return envKey;
+  const s = getSettings();
+  if (s.portone.apiSecret) return s.portone.apiSecret;
+  if (s.socialAuth.authHmacSecret) return s.socialAuth.authHmacSecret;
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    saveSettings({
+      ...s,
+      socialAuth: { ...s.socialAuth, authHmacSecret: generated },
+    });
+    return generated;
+  } catch {
+    if (!volatileHmacFallback) volatileHmacFallback = generated;
+    return volatileHmacFallback;
+  }
 }
 
 export const getGeminiKey = () => getSettings().ai.geminiApiKey || process.env.GEMINI_API_KEY || '';
@@ -213,6 +278,7 @@ const MASK = '••••••••';
 export function adminSettingsView() {
   const s = getSettings();
   const p = getPortOne();
+  const sa = getSocialAuth();
   const mask = (v: string) => (v ? MASK : '');
   return {
     ...s,
@@ -221,23 +287,36 @@ export function adminSettingsView() {
       channelKey: p.channelKey,
       tossChannelKey: p.tossChannelKey,
       paycoChannelKey: p.paycoChannelKey,
+      identityChannelKey: p.identityChannelKey,
       apiSecret: mask(p.apiSecret),
       webhookSecret: mask(p.webhookSecret),
+    },
+    socialAuth: {
+      kakaoClientId: sa.kakaoClientId,
+      kakaoClientSecret: mask(sa.kakaoClientSecret),
+      naverClientId: sa.naverClientId,
+      naverClientSecret: mask(sa.naverClientSecret),
     },
     firebase: { ...s.firebase, privateKey: mask(s.firebase.privateKey) },
     ai: { geminiApiKey: mask(s.ai.geminiApiKey) },
     admin: undefined,
     env: {
-      portoneFromEnv: !!(process.env.PORTONE_API_SECRET || process.env.PORTONE_STORE_ID || process.env.PORTONE_CHANNEL_KEY),
+      portoneFromEnv: !!(
+        process.env['PORTONE_API_SECRET'] ||
+        process.env['PORTONE_STORE_ID'] ||
+        process.env['PORTONE_CHANNEL_KEY'] ||
+        process.env['PORTONE_IDENTITY_CHANNEL_KEY']
+      ),
       portoneKeys: {
-        storeId: !!process.env.PORTONE_STORE_ID,
-        channelKey: !!process.env.PORTONE_CHANNEL_KEY,
-        tossChannelKey: !!process.env.PORTONE_TOSS_CHANNEL_KEY,
-        paycoChannelKey: !!process.env.PORTONE_PAYCO_CHANNEL_KEY,
-        apiSecret: !!process.env.PORTONE_API_SECRET,
-        webhookSecret: !!process.env.PORTONE_WEBHOOK_SECRET,
+        storeId: !!process.env['PORTONE_STORE_ID'],
+        channelKey: !!process.env['PORTONE_CHANNEL_KEY'],
+        tossChannelKey: !!process.env['PORTONE_TOSS_CHANNEL_KEY'],
+        paycoChannelKey: !!process.env['PORTONE_PAYCO_CHANNEL_KEY'],
+        identityChannelKey: !!process.env['PORTONE_IDENTITY_CHANNEL_KEY'],
+        apiSecret: !!process.env['PORTONE_API_SECRET'],
+        webhookSecret: !!process.env['PORTONE_WEBHOOK_SECRET'],
       },
-      geminiFromEnv: !s.ai.geminiApiKey && !!process.env.GEMINI_API_KEY,
+      geminiFromEnv: !s.ai.geminiApiKey && !!process.env['GEMINI_API_KEY'],
     },
     portoneLive: p.live,
   };
@@ -265,8 +344,16 @@ export function applyAdminSettings(input: any) {
       channelKey: String(input.portone?.channelKey ?? s.portone.channelKey).trim(),
       tossChannelKey: String(input.portone?.tossChannelKey ?? s.portone.tossChannelKey).trim(),
       paycoChannelKey: String(input.portone?.paycoChannelKey ?? s.portone.paycoChannelKey).trim(),
+      identityChannelKey: String(input.portone?.identityChannelKey ?? s.portone.identityChannelKey).trim(),
       apiSecret: keep(input.portone?.apiSecret, s.portone.apiSecret).trim(),
       webhookSecret: keep(input.portone?.webhookSecret, s.portone.webhookSecret).trim(),
+    },
+    socialAuth: {
+      kakaoClientId: String(input.socialAuth?.kakaoClientId ?? s.socialAuth.kakaoClientId).trim(),
+      kakaoClientSecret: keep(input.socialAuth?.kakaoClientSecret, s.socialAuth.kakaoClientSecret).trim(),
+      naverClientId: String(input.socialAuth?.naverClientId ?? s.socialAuth.naverClientId).trim(),
+      naverClientSecret: keep(input.socialAuth?.naverClientSecret, s.socialAuth.naverClientSecret).trim(),
+      authHmacSecret: s.socialAuth.authHmacSecret,
     },
     firebase: {
       storage: input.firebase?.storage === 'firestore' ? 'firestore' : (input.firebase?.storage === 'local' ? 'local' : s.firebase.storage),

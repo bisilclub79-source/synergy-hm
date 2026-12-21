@@ -5,6 +5,7 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import { registerPaymentRoutes } from "./server/payments";
 import { registerAdminRoutes } from "./server/admin";
+import { registerQuickAuthRoutes } from "./server/quickAuth";
 import { catalogStore } from "./server/catalogStore";
 import { publicShopConfig, getGeminiKey } from "./server/settings";
 
@@ -98,6 +99,7 @@ async function startServer() {
   });
 
   registerPaymentRoutes(app);
+  registerQuickAuthRoutes(app);
   registerAdminRoutes(app);
 
   if (process.env.NODE_ENV !== "production") {

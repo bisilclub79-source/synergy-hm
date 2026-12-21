@@ -5,6 +5,8 @@ import { Product } from '../types';
 import { displayName } from '../productNames';
 import { useCatalog } from '../store/catalog';
 import { useCart, isPurchasable } from '../cart';
+import { useAuth } from '../lib/auth';
+import { getVisiblePrices } from '../lib/pricing';
 import { answerQuestion } from '../lib/assistant';
 import { ProductVisual } from './ProductVisual';
 
@@ -41,6 +43,7 @@ export function ProductSearch({
   const inputRef = useRef<HTMLInputElement>(null);
   const { lang, t } = useI18n();
   const { items, products, infoMap, config } = useCatalog();
+  const { isMember } = useAuth();
   const cart = useCart();
 
   useEffect(() => {
@@ -101,6 +104,7 @@ export function ProductSearch({
         config,
         lang,
         concernLabels: t.concerns,
+        isMember,
       });
       // Fallback to direct name substring matches if rule engine found none
       let matchedIds = reply.productIds;
@@ -254,11 +258,18 @@ export function ProductSearch({
                                 {displayName(p, lang)}
                               </div>
                               <div className="text-xs text-gray-500 mt-0.5 tabular-nums">
-                                {p.status === 'soldout'
-                                  ? t.card.soldOut
-                                  : p.price > 0
-                                  ? formatKRW(p.price)
-                                  : t.card.priceUnknown}
+                                {(() => {
+                                  if (p.status === 'soldout') return t.card.soldOut;
+                                  if (p.price <= 0) return t.card.priceUnknown;
+                                  const pi = getVisiblePrices(p, isMember, config.pricingDisplay);
+                                  if (pi.showRetail && pi.showMember) {
+                                    return isMember
+                                      ? `회원가 ${formatKRW(pi.memberPrice)} (일반가 ${formatKRW(pi.retailPrice)})`
+                                      : `일반가 ${formatKRW(pi.retailPrice)} · 회원가 ${formatKRW(pi.memberPrice)}`;
+                                  }
+                                  if (pi.showMember) return `회원가 ${formatKRW(pi.memberPrice)}`;
+                                  return formatKRW(pi.retailPrice);
+                                })()}
                                 <span className="text-gray-300 mx-1.5">·</span>
                                 {t.chat.view}
                               </div>
@@ -321,11 +332,18 @@ export function ProductSearch({
                           {displayName(p, lang)}
                         </div>
                         <div className="text-[11px] text-gray-500 tabular-nums">
-                          {p.status === 'soldout'
-                            ? t.card.soldOut
-                            : p.price > 0
-                            ? formatKRW(p.price)
-                            : t.card.priceUnknown}
+                          {(() => {
+                            if (p.status === 'soldout') return t.card.soldOut;
+                            if (p.price <= 0) return t.card.priceUnknown;
+                            const pi = getVisiblePrices(p, isMember, config.pricingDisplay);
+                            if (pi.showRetail && pi.showMember) {
+                              return isMember
+                                ? `회원가 ${formatKRW(pi.memberPrice)}`
+                                : `일반가 ${formatKRW(pi.retailPrice)} · 회원가 ${formatKRW(pi.memberPrice)}`;
+                            }
+                            if (pi.showMember) return `회원가 ${formatKRW(pi.memberPrice)}`;
+                            return formatKRW(pi.retailPrice);
+                          })()}
                         </div>
                       </div>
                     </button>

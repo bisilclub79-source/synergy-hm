@@ -38,6 +38,12 @@ declare global {
   interface Window {
     PortOne?: {
       requestPayment: (req: Record<string, unknown>) => Promise<{ code?: string; message?: string; paymentId?: string; txId?: string } | undefined>;
+      requestIdentityVerification?: (req: Record<string, unknown>) => Promise<{
+        code?: string;
+        message?: string;
+        identityVerificationId?: string;
+        txId?: string;
+      } | undefined>;
     };
   }
 }
@@ -136,7 +142,7 @@ export async function processPayment(params: {
   const orderItems = params.resolved.map((l) => ({
     id: l.product.id,
     name: l.product.name,
-    unitPrice: l.product.price,
+    unitPrice: l.unitPrice,
     qty: l.qty,
   }));
 

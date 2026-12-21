@@ -30,6 +30,7 @@ export const DEFAULT_SHOP_CONFIG: ShopConfig = {
     returnFee: DEFAULT_FULL_SETTINGS.shipping.returnFee,
   },
   assistant: DEFAULT_FULL_SETTINGS.assistant,
+  pricingDisplay: DEFAULT_FULL_SETTINGS.pricingDisplay,
   paymentMode: DEFAULT_FULL_SETTINGS.paymentMode,
 };
 
@@ -39,6 +40,7 @@ const toProduct = (i: CatalogItem): Product => ({
   id: i.id,
   name: i.name,
   price: i.price,
+  memberPrice: i.memberPrice,
   retailPrice: i.price,
   category: i.category,
   imageUrl: i.imageUrl,
@@ -107,6 +109,7 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
         returnFee: fullSettings.shipping.returnFee,
       },
       assistant: fullSettings.assistant,
+      pricingDisplay: fullSettings.pricingDisplay,
       paymentMode: fullSettings.paymentMode,
       portonePublic: fullSettings.portonePublic,
     }),

@@ -14,12 +14,24 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAuthenticatedMember() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
     function isEmailVerified() {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMemberId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 24 && id.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function isValidSha256(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]+$');
     }
 
     function incoming() {
@@ -78,15 +90,45 @@ service cloud.firestore {
 
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'phone', 'shippingAddress', 'cart', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'memberId', 'authProvider', 'email', 'displayName',
+          'photoURL', 'phone', 'membershipStatus', 'membershipNote', 'membershipUpdatedAt',
+          'shippingAddress', 'cart', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.uid)
+        && (!('memberId' in data) || data.memberId == '' || isValidMemberId(data.memberId))
+        && isOptionalString(data, 'authProvider', 30)
         && data.email is string && data.email.size() <= 200
         && data.displayName is string && data.displayName.size() <= 120
         && isOptionalString(data, 'photoURL', 1000)
         && isOptionalString(data, 'phone', 30)
+        && (!('membershipStatus' in data) || (data.membershipStatus is string && data.membershipStatus in ['member', 'guest']))
+        && isOptionalString(data, 'membershipNote', 500)
+        && isOptionalString(data, 'membershipUpdatedAt', 60)
         && (!('shippingAddress' in data) || isValidShippingAddress(data.shippingAddress))
         && isOptionalMapList(data, 'cart', 50)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberIdDoc(data) {
+      return data.keys().hasAll(['memberId', 'uid', 'authEmail', 'createdAt'])
+        && data.keys().hasOnly(['memberId', 'uid', 'authEmail', 'createdAt'])
+        && isValidMemberId(data.memberId)
+        && isValidId(data.uid)
+        && data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmailLookup(data) {
+      return data.keys().hasAll(['emailHash', 'uid', 'provider', 'updatedAt'])
+        && data.keys().hasOnly(['emailHash', 'uid', 'memberId', 'provider', 'updatedAt'])
+        && isValidSha256(data.emailHash)
+        && isValidId(data.uid)
+        && (!('memberId' in data) || isValidMemberId(data.memberId))
+        && data.provider is string && data.provider in [
+          'password', 'google', 'apple', 'emailLink', 'kakao', 'naver', 'toss', 'pass'
+        ]
         && data.updatedAt is timestamp;
     }
 
@@ -106,7 +148,7 @@ service cloud.firestore {
           'claims', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'name', 'englishName', 'price', 'category', 'legalType',
+          'id', 'name', 'englishName', 'price', 'memberPrice', 'category', 'legalType',
           'status', 'sortOrder', 'imageUrl', 'imageStoragePath', 'gallery',
           'badge', 'spec', 'headline', 'targets', 'ingredients', 'claims',
           'features', 'usage', 'nutrition', 'faq', 'cautions', 'components',
@@ -116,6 +158,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
         && isOptionalString(data, 'englishName', 200)
         && data.price is number && data.price >= 0 && data.price <= 100000000
+        && (!('memberPrice' in data) || (data.memberPrice is number && data.memberPrice >= 0 && data.memberPrice <= 100000000))
         && data.category is string && data.category in [
           'Core Nutrition', 'Fitness', 'Skincare & Beauty', 'Weight Management',
           'Microbiome', 'L\'amara', 'Package', 'Accessories'
@@ -163,19 +206,28 @@ service cloud.firestore {
 
     function isValidPortOnePublic(p) {
       return p is map
-        && p.keys().hasOnly(['storeId', 'channelKey', 'tossChannelKey', 'paycoChannelKey'])
+        && p.keys().hasOnly(['storeId', 'channelKey', 'tossChannelKey', 'paycoChannelKey', 'identityChannelKey'])
         && isOptionalString(p, 'storeId', 120)
         && isOptionalString(p, 'channelKey', 120)
         && isOptionalString(p, 'tossChannelKey', 120)
-        && isOptionalString(p, 'paycoChannelKey', 120);
+        && isOptionalString(p, 'paycoChannelKey', 120)
+        && isOptionalString(p, 'identityChannelKey', 120);
+    }
+
+    function isValidPricingDisplay(pd) {
+      return pd is map
+        && pd.keys().hasOnly(['guestView', 'memberView'])
+        && (!('guestView' in pd) || (pd.guestView is string && pd.guestView in ['retail_only', 'both']))
+        && (!('memberView' in pd) || (pd.memberView is string && pd.memberView in ['member_only', 'both']));
     }
 
     function isValidShopSetting(data) {
       return data.keys().hasAll(['shop', 'shipping', 'assistant', 'paymentMode', 'updatedAt'])
-        && data.keys().hasOnly(['shop', 'shipping', 'assistant', 'paymentMode', 'portonePublic', 'updatedAt'])
+        && data.keys().hasOnly(['shop', 'shipping', 'assistant', 'pricingDisplay', 'paymentMode', 'portonePublic', 'updatedAt'])
         && data.shop is map
         && data.shipping is map
         && data.assistant is map
+        && (!('pricingDisplay' in data) || isValidPricingDisplay(data.pricingDisplay))
         && data.paymentMode is string && data.paymentMode in ['portone', 'mock']
         && (!('portonePublic' in data) || isValidPortOnePublic(data.portonePublic))
         && data.updatedAt is timestamp;
@@ -252,18 +304,26 @@ service cloud.firestore {
 
     // ── Collection Rules ──
 
-    // 1. User Profiles (PII Strictly Isolated)
+    // 1. User Profiles (PII Strictly Isolated; membershipStatus Admin-Controlled)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isEmailVerified()
+      allow create: if isAuthenticatedMember()
         && isValidId(userId)
         && isOwner(userId)
         && isValidUser(incoming())
         && incoming().uid == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isEmailVerified()
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            (!('membershipStatus' in incoming()) || incoming().membershipStatus == 'guest')
+            && !('membershipNote' in incoming())
+            && !('membershipUpdatedAt' in incoming())
+          )
+        );
+      allow update: if isAuthenticatedMember()
         && isValidId(userId)
         && isValidUser(incoming())
         && incoming().uid == existing().uid
@@ -271,9 +331,14 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'email', 'displayName', 'photoURL', 'phone', 'shippingAddress', 'cart', 'updatedAt'
-          ]))
+          (
+            isOwner(userId)
+            && (!('memberId' in existing()) || existing().memberId == '' || incoming().memberId == existing().memberId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberId', 'authProvider', 'email', 'displayName',
+              'photoURL', 'phone', 'shippingAddress', 'cart', 'updatedAt'
+            ])
+          )
         );
       allow delete: if isValidId(userId) && isAdmin();
     }
@@ -312,7 +377,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'englishName', 'price', 'category', 'legalType', 'status',
+          'name', 'englishName', 'price', 'memberPrice', 'category', 'legalType', 'status',
           'sortOrder', 'imageUrl', 'imageStoragePath', 'gallery', 'badge',
           'spec', 'headline', 'targets', 'ingredients', 'claims', 'features',
           'usage', 'nutrition', 'faq', 'cautions', 'components', 'crossSell',
@@ -351,7 +416,7 @@ service cloud.firestore {
       allow update: if isValidId(settingId)
         && isValidShopSetting(incoming())
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['shop', 'shipping', 'assistant', 'paymentMode', 'portonePublic', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['shop', 'shipping', 'assistant', 'pricingDisplay', 'paymentMode', 'portonePublic', 'updatedAt'])
         && isAdmin();
       allow delete: if isValidId(settingId) && isAdmin();
     }
@@ -360,7 +425,7 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isEmailVerified()
+      allow create: if isAuthenticatedMember()
         && isValidId(orderId)
         && isValidOrder(incoming())
         && incoming().orderId == orderId
@@ -368,7 +433,7 @@ service cloud.firestore {
         && incoming().status in ['READY', 'PAID', 'VIRTUAL_ACCOUNT_ISSUED']
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isEmailVerified()
+      allow update: if isAuthenticatedMember()
         && isValidId(orderId)
         && isValidOrder(incoming())
         && incoming().orderId == existing().orderId
@@ -404,6 +469,49 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'productCount', 'storageMigratedCount', 'updatedAt'])
         && isAdmin();
       allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // 8. Member ID Registry (Single-Doc Lookup Only; List Restricted to Admin)
+    match /memberIds/{memberId} {
+      allow get: if isValidMemberId(memberId);
+      allow list: if isAdmin();
+      allow create: if isAuthenticatedMember()
+        && isValidMemberId(memberId)
+        && isValidMemberIdDoc(incoming())
+        && incoming().memberId == memberId
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidMemberId(memberId)
+        && isValidMemberIdDoc(incoming())
+        && incoming().memberId == existing().memberId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['authEmail'])
+        && isAdmin();
+      allow delete: if isValidMemberId(memberId) && (isOwner(existing().uid) || isAdmin());
+    }
+
+    // 9. Hashed Email Account Lookup for Find-ID (Zero Plaintext PII; List Restricted to Admin)
+    match /emailLookups/{emailHash} {
+      allow get: if isValidSha256(emailHash);
+      allow list: if isAdmin();
+      allow create: if isAuthenticatedMember()
+        && isValidSha256(emailHash)
+        && isValidEmailLookup(incoming())
+        && incoming().emailHash == emailHash
+        && incoming().uid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isAuthenticatedMember()
+        && isValidSha256(emailHash)
+        && isValidEmailLookup(incoming())
+        && incoming().emailHash == existing().emailHash
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().uid) && incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'provider', 'updatedAt']))
+        );
+      allow delete: if isValidSha256(emailHash) && (isOwner(existing().uid) || isAdmin());
     }
   }
 }

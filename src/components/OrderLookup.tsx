@@ -9,11 +9,12 @@ import {
   Phone,
   Save,
   ShieldCheck,
+  Tag,
   User,
   X,
 } from 'lucide-react';
 import { formatKRW } from '../i18n';
-import { useAuth } from '../lib/auth';
+import { getPublicMemberEmail, KOREAN_PROVIDER_LABEL, useAuth } from '../lib/auth';
 import { useCatalog } from '../store/catalog';
 import { fetchMyOrdersFirestore } from '../lib/firestoreStore';
 import type { OrderRecord, OrderStatus } from '../types';
@@ -82,11 +83,11 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
     user,
     profile,
     isAdmin,
-    signInWithGoogle,
+    isMember,
+    openAuthModal,
     signOut,
     updateProfile,
     busy: authBusy,
-    error: authError,
   } = useAuth();
   const { fullSettings } = useCatalog();
 
@@ -195,19 +196,34 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
             <div>
               <h3 className="text-lg font-bold text-gray-900">로그인하고 회원 정보를 확인하세요</h3>
               <p className="text-sm text-gray-500 mt-1.5 leading-relaxed">
-                Google 계정으로 로그인하면 가입일, 개인 회원등급, 기본 배송지 주소정보를 한눈에 확인하고 관리할 수 있습니다.
+                아이디 로그인 또는 Google · Apple(아이폰) 간편로그인으로 가입일, 개인 회원등급, 기본 배송지 주소정보를 관리할 수 있습니다.
               </p>
             </div>
-            {authError && <p className="text-xs text-red-600">{authError}</p>}
-            <button
-              type="button"
-              onClick={() => signInWithGoogle()}
-              disabled={authBusy}
-              className="inline-flex items-center justify-center gap-2 h-11 px-6 rounded-xl bg-gray-900 text-white text-sm font-bold hover:bg-black disabled:opacity-50"
-            >
-              <LogIn className="w-4 h-4" />
-              {authBusy ? '로그인 중…' : 'Google 계정으로 로그인'}
-            </button>
+            <div className="flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  openAuthModal('login');
+                }}
+                disabled={authBusy}
+                className="inline-flex items-center justify-center gap-2 h-11 px-6 rounded-xl bg-gray-900 text-white text-sm font-bold hover:bg-black disabled:opacity-50 cursor-pointer"
+              >
+                <LogIn className="w-4 h-4" />
+                로그인
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  openAuthModal('signup');
+                }}
+                disabled={authBusy}
+                className="inline-flex items-center justify-center h-11 px-6 rounded-xl border border-gray-300 text-gray-800 text-sm font-bold hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
+              >
+                회원가입
+              </button>
+            </div>
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto p-6 space-y-6">
@@ -223,14 +239,29 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
                   />
                 ) : (
                   <div className="w-13 h-13 rounded-full bg-brand-soft text-brand-dark font-extrabold text-lg flex items-center justify-center shrink-0">
-                    {(profile?.displayName || user.displayName || 'U').slice(0, 1).toUpperCase()}
+                    {(profile?.displayName || user.displayName || profile?.memberId || 'U').slice(0, 1).toUpperCase()}
                   </div>
                 )}
                 <div className="min-w-0">
-                  <div className="text-lg font-extrabold text-gray-900 truncate">
-                    {profile?.displayName || user.displayName || '회원'}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-lg font-extrabold text-gray-900 truncate">
+                      {profile?.displayName || user.displayName || profile?.memberId || '회원'}
+                    </span>
+                    {profile?.memberId && (
+                      <span className="px-2 py-0.5 rounded-md bg-gray-100 text-gray-700 font-mono text-xs font-semibold">
+                        ID: {profile.memberId}
+                      </span>
+                    )}
+                    {profile?.authProvider &&
+                      profile.authProvider in KOREAN_PROVIDER_LABEL && (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                          {KOREAN_PROVIDER_LABEL[profile.authProvider as keyof typeof KOREAN_PROVIDER_LABEL]} 간편인증
+                        </span>
+                      )}
                   </div>
-                  <div className="text-xs text-gray-500 truncate mt-0.5">{user.email}</div>
+                  <div className="text-xs text-gray-500 truncate mt-0.5">
+                    {getPublicMemberEmail(user, profile) || '휴대폰 간편인증 회원'}
+                  </div>
                 </div>
               </div>
 
@@ -256,6 +287,37 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
                   로그아웃
                 </button>
               </div>
+            </div>
+
+            {/* Customer Pricing Qualification Card */}
+            <div
+              className={`rounded-2xl border p-4 flex items-center justify-between gap-3 ${
+                isMember
+                  ? 'border-brand/30 bg-brand-soft/60'
+                  : 'border-gray-200 bg-gray-50/80'
+              }`}
+            >
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-500">
+                  <Tag className={`w-3.5 h-3.5 ${isMember ? 'text-brand-dark' : 'text-gray-400'}`} />
+                  <span>고객 가격 자격</span>
+                </div>
+                <div className={`text-base font-extrabold ${isMember ? 'text-brand-dark' : 'text-gray-900'}`}>
+                  {isMember ? '회원 (회원가 적용)' : '비회원 (일반가 적용)'}
+                </div>
+                <p className="text-[11px] text-gray-500">
+                  관리자 고객관리에서 지정하는 가격 자격이며 정기구독(오토십) 유무와는 별개입니다.
+                </p>
+              </div>
+              <span
+                className={`shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                  isMember
+                    ? 'bg-white border-brand/30 text-brand-dark'
+                    : 'bg-white border-gray-200 text-gray-600'
+                }`}
+              >
+                {isMember ? '회원' : '비회원'}
+              </span>
             </div>
 
             {/* Membership Summary Grid: 개인등급 & 가입일 */}

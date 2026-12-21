@@ -14,6 +14,7 @@ import {
   saveProductFirestore,
   seedCatalogToFirestore,
   syncAllCatalogAndImagesToFirebase,
+  updateProductPricesBatchAdmin,
   type StorageMigrationProgress,
 } from '../lib/firestoreStore';
 import {
@@ -56,6 +57,7 @@ const emptyItem = (nextOrder: number): CatalogItem => ({
   name: '',
   englishName: '',
   price: 0,
+  memberPrice: 0,
   category: 'Core Nutrition',
   legalType: 'health',
   status: 'active',
@@ -93,15 +95,25 @@ export function ProductsPage() {
   const [notice, setNotice] = useState('');
   const [q, setQ] = useState('');
   const [cat, setCat] = useState<string>('ALL');
-  const [filter, setFilter] = useState<'all' | 'noPrice' | 'unverified' | 'hidden' | 'externalImg'>('all');
+  const [filter, setFilter] = useState<'all' | 'noPrice' | 'noMemberPrice' | 'unverified' | 'hidden' | 'externalImg'>('all');
   const [editing, setEditing] = useState<{ item: CatalogItem; isNew: boolean } | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [migProgress, setMigProgress] = useState<StorageMigrationProgress | null>(null);
+  const [quickPriceMode, setQuickPriceMode] = useState(false);
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, { price: number; memberPrice: number }>>({});
 
   const load = () => {
     setLoading(true);
     fetchAllProductsAdmin()
-      .then(list => { setItems(list); setErr(''); })
+      .then(list => {
+        setItems(list);
+        const drafts: Record<string, { price: number; memberPrice: number }> = {};
+        list.forEach((it) => {
+          drafts[it.id] = { price: it.price || 0, memberPrice: it.memberPrice || 0 };
+        });
+        setPriceDrafts(drafts);
+        setErr('');
+      })
       .catch(e => setErr(e.message))
       .finally(() => setLoading(false));
   };
@@ -119,11 +131,43 @@ export function ProductsPage() {
     [items],
   );
 
+  const changedPrices = useMemo(() => {
+    return items
+      .filter((it) => {
+        const d = priceDrafts[it.id];
+        if (!d) return false;
+        return (d.price || 0) !== (it.price || 0) || (d.memberPrice || 0) !== (it.memberPrice || 0);
+      })
+      .map((it) => ({
+        id: it.id,
+        price: priceDrafts[it.id].price || 0,
+        memberPrice: priceDrafts[it.id].memberPrice || 0,
+      }));
+  }, [items, priceDrafts]);
+
+  const handleSaveQuickPrices = async () => {
+    if (changedPrices.length === 0) return;
+    setSyncing(true);
+    setErr('');
+    setNotice('');
+    try {
+      const updatedCount = await updateProductPricesBatchAdmin(changedPrices);
+      setNotice(`${updatedCount}개 제품의 일반가 · 회원가가 Firestore에 일괄 저장되었습니다.`);
+      setQuickPriceMode(false);
+      load();
+    } catch (e: any) {
+      setErr(e?.message || '가격 일괄 저장 중 오류가 발생했습니다.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
     return items.filter(i => {
       if (cat !== 'ALL' && i.category !== cat) return false;
       if (filter === 'noPrice' && i.price > 0) return false;
+      if (filter === 'noMemberPrice' && (i.memberPrice ?? 0) > 0) return false;
       if (filter === 'unverified' && i.legalType !== 'unverified') return false;
       if (filter === 'hidden' && i.status !== 'hidden') return false;
       if (filter === 'externalImg' && (!i.imageUrl || isFirebaseStorageUrl(i.imageUrl))) return false;
@@ -355,10 +399,11 @@ export function ProductsPage() {
             <option key={c} value={c}>{CAT_LABEL[c]} ({items.filter(i => i.category === c).length})</option>
           ))}
         </select>
-        <div className="flex flex-wrap gap-1.5 text-xs font-semibold">
+        <div className="flex flex-wrap gap-1.5 text-xs font-semibold items-center">
           {([
             ['all', '전체'],
-            ['noPrice', '가격 미확인'],
+            ['noPrice', '일반가 미확인'],
+            ['noMemberPrice', '회원가 미설정'],
             ['unverified', '라벨 확인 필요'],
             ['externalImg', 'Storage 미이전 이미지'],
             ['hidden', '숨김'],
@@ -371,6 +416,27 @@ export function ProductsPage() {
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setQuickPriceMode((v) => !v)}
+            className={`h-10 px-3.5 rounded-lg border transition-colors ${
+              quickPriceMode
+                ? 'bg-brand text-white border-brand'
+                : 'bg-brand-soft/60 text-brand-dark border-brand/30 hover:bg-brand-soft'
+            }`}
+          >
+            {quickPriceMode ? '일반가·회원가 빠른 편집 종료' : '일반가·회원가 빠른 편집'}
+          </button>
+          {quickPriceMode && changedPrices.length > 0 && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={handleSaveQuickPrices}
+              className="h-10 px-4 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700 disabled:opacity-50"
+            >
+              변경된 가격 {changedPrices.length}건 저장
+            </button>
+          )}
         </div>
       </div>
 
@@ -397,7 +463,8 @@ export function ProductsPage() {
                   <th className="text-left px-3 py-3 font-semibold">카테고리</th>
                   <th className="text-left px-3 py-3 font-semibold">법적 분류</th>
                   <th className="text-center px-3 py-3 font-semibold">이미지 저장소</th>
-                  <th className="text-right px-3 py-3 font-semibold">가격</th>
+                  <th className="text-right px-3 py-3 font-semibold">일반가</th>
+                  <th className="text-right px-3 py-3 font-semibold">회원가</th>
                   <th className="text-center px-3 py-3 font-semibold">상태</th>
                   <th className="text-right px-4 py-3 font-semibold">관리</th>
                 </tr>
@@ -405,6 +472,7 @@ export function ProductsPage() {
               <tbody className="divide-y divide-gray-100">
                 {filtered.map(item => {
                   const inStorage = isFirebaseStorageUrl(item.imageUrl);
+                  const draft = priceDrafts[item.id] ?? { price: item.price || 0, memberPrice: item.memberPrice || 0 };
                   return (
                     <tr key={item.id} className="hover:bg-gray-50">
                       <td className="hidden xl:table-cell px-4 py-3 text-xs text-gray-400 font-mono">{item.sortOrder}</td>
@@ -442,8 +510,47 @@ export function ProductsPage() {
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-3 text-right font-semibold whitespace-nowrap">
-                        {item.price > 0 ? won(item.price) : <span className="text-gray-400 font-normal">미확인</span>}
+                      <td className="px-3 py-3 text-right font-semibold whitespace-nowrap tabular-nums">
+                        {quickPriceMode ? (
+                          <input
+                            type="number"
+                            min={0}
+                            step={100}
+                            value={draft.price}
+                            onChange={(e) =>
+                              setPriceDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: { ...draft, price: Number(e.target.value) || 0 },
+                              }))
+                            }
+                            className="w-28 h-8 px-2 text-right rounded border border-gray-300 text-xs font-semibold bg-white outline-none focus:border-brand"
+                          />
+                        ) : item.price > 0 ? (
+                          won(item.price)
+                        ) : (
+                          <span className="text-gray-400 font-normal">미확인</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-right font-semibold whitespace-nowrap tabular-nums">
+                        {quickPriceMode ? (
+                          <input
+                            type="number"
+                            min={0}
+                            step={100}
+                            value={draft.memberPrice}
+                            onChange={(e) =>
+                              setPriceDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: { ...draft, memberPrice: Number(e.target.value) || 0 },
+                              }))
+                            }
+                            className="w-28 h-8 px-2 text-right rounded border border-brand/40 text-xs font-semibold text-brand-dark bg-white outline-none focus:border-brand"
+                          />
+                        ) : (item.memberPrice ?? 0) > 0 ? (
+                          <span className="text-brand-dark">{won(item.memberPrice!)}</span>
+                        ) : (
+                          <span className="text-gray-400 font-normal text-xs">미설정</span>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-center whitespace-nowrap">
                         <span className={`px-2 py-0.5 text-[11px] font-semibold rounded-full border ${STATUS_COLOR[item.status]}`}>
@@ -675,8 +782,17 @@ function ProductEditor({
                 {LEGAL_TYPES.map(l => <option key={l} value={l}>{LEGAL_LABEL[l]}</option>)}
               </select>
             </Label>
-            <Label text="소비자가 (원) — 0이면 '가격 미확인' 표시">
+            <Label text="일반가 / 소비자가 (원) — 0이면 '가격 미확인' 표시">
               <input className={inputCls} type="number" min={0} step={10} value={form.price} onChange={e => patch('price', Number(e.target.value) || 0)} />
+            </Label>
+            <Label
+              text={
+                form.price > 0 && (form.memberPrice ?? 0) > 0 && (form.memberPrice ?? 0) < form.price
+                  ? `회원가 (원) — 일반가 대비 ${Math.round(((form.price - (form.memberPrice ?? 0)) / form.price) * 100)}% 할인`
+                  : '회원가 (원) — 0이면 회원에게도 일반가 적용'
+              }
+            >
+              <input className={inputCls} type="number" min={0} step={10} value={form.memberPrice ?? 0} onChange={e => patch('memberPrice', Number(e.target.value) || 0)} />
             </Label>
             <Label text="판매 상태">
               <select className={inputCls} value={form.status} onChange={e => patch('status', e.target.value as ProductStatus)}>

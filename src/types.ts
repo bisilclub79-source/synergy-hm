@@ -19,6 +19,7 @@ export interface Product {
   id: string;
   name: string;
   price: number;
+  memberPrice?: number;
   category: Category;
   retailPrice?: number;
   imageUrl?: string;
@@ -109,6 +110,7 @@ export interface CatalogItem extends ProductInfo {
   id: string;
   name: string;
   price: number;
+  memberPrice?: number;
   category: Category;
   imageUrl?: string;
   imageStoragePath?: string;
@@ -119,12 +121,21 @@ export interface CatalogItem extends ProductInfo {
   updatedAt?: string;
 }
 
+export type GuestPriceVisibility = 'retail_only' | 'both';
+export type MemberPriceVisibility = 'member_only' | 'both';
+
+export interface PricingDisplaySettings {
+  guestView: GuestPriceVisibility;
+  memberView: MemberPriceVisibility;
+}
+
 /** PortOne V2 브라우저 SDK 공개 식별자 (API/Webhook Secret 제외) */
 export interface PortOnePublicConfig {
   storeId: string;
   channelKey: string;
   tossChannelKey?: string;
   paycoChannelKey?: string;
+  identityChannelKey?: string;
 }
 
 /** 쇼핑몰 공개 설정 */
@@ -153,6 +164,7 @@ export interface ShopConfig {
     suggestions: string[];
     faqs: StoreFaq[];
   };
+  pricingDisplay?: PricingDisplaySettings;
   paymentMode: 'portone' | 'mock';
   portonePublic?: PortOnePublicConfig;
 }
@@ -179,12 +191,28 @@ export interface ShippingAddress {
   memo: string;
 }
 
+export type KoreanAppProvider = 'kakao' | 'naver' | 'toss' | 'pass';
+
+export type AuthProviderType =
+  | 'password'
+  | 'google'
+  | 'apple'
+  | 'emailLink'
+  | KoreanAppProvider;
+
+export type MembershipStatus = 'member' | 'guest';
+
 export interface UserProfile {
   uid: string;
+  memberId?: string;
+  authProvider?: AuthProviderType;
   email: string;
   displayName: string;
   photoURL?: string;
   phone?: string;
+  membershipStatus?: MembershipStatus;
+  membershipNote?: string;
+  membershipUpdatedAt?: string;
   shippingAddress?: ShippingAddress;
   cart?: { id: string; qty: number }[];
   createdAt?: string;

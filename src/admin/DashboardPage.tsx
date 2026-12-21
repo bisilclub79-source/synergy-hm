@@ -22,7 +22,7 @@ import {
 } from '../lib/detailPosterGenerator';
 import { FirebaseSyncPanel } from '../components/FirebaseSyncPanel';
 
-export type AdminTab = 'dashboard' | 'products' | 'orders' | 'shipping' | 'settings';
+export type AdminTab = 'dashboard' | 'products' | 'orders' | 'customers' | 'shipping' | 'settings';
 
 interface DashStats {
   ordersToday: number;
@@ -159,14 +159,14 @@ export function DashboardPage({ onNav }: { onNav: (tab: AdminTab) => void }) {
     {
       label: '오늘 주문',
       value: `${data.ordersToday}건`,
-      sub: `오늘 매출 ${won(data.revenueToday)} · 회원 ${data.usersCount}명`,
+      sub: `오늘 매출 ${won(data.revenueToday)} · 가입고객 ${data.usersCount}명`,
       tab: 'orders' as AdminTab,
     },
     {
-      label: '누적 결제 매출',
-      value: won(data.revenueTotal),
-      sub: '취소·실패 제외 (Firestore 기준)',
-      tab: 'orders' as AdminTab,
+      label: '가입 고객',
+      value: `${data.usersCount}명`,
+      sub: '회원 · 비회원 가격 자격 관리',
+      tab: 'customers' as AdminTab,
     },
     {
       label: '출고 대기',
@@ -178,7 +178,7 @@ export function DashboardPage({ onNav }: { onNav: (tab: AdminTab) => void }) {
     {
       label: 'Firestore 제품',
       value: `${data.products}개`,
-      sub: `대표 이미지 ${data.storageImagesCount} · 상세 7장 ${data.detailSevenCount}/${data.products}`,
+      sub: `누적 매출 ${won(data.revenueTotal)} · 상세 7장 ${data.detailSevenCount}/${data.products}`,
       tab: 'products' as AdminTab,
     },
   ];

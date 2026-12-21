@@ -7,6 +7,9 @@ import unifiedMegaOnepackImg from '../assets/images/hero_unified_megaonepack_179
 import { displayName } from '../productNames';
 import { Product } from '../types';
 import { useI18n } from '../i18n';
+import { useAuth } from '../lib/auth';
+import { useCatalog } from '../store/catalog';
+import { getVisiblePrices } from '../lib/pricing';
 
 interface HeroBannerProps {
   products: Product[];
@@ -49,6 +52,8 @@ export function HeroBanner({
   onScrollToCatalog,
 }: HeroBannerProps) {
   const { lang } = useI18n();
+  const { isMember } = useAuth();
+  const { config } = useCatalog();
   const isKo = lang === 'ko';
 
   const slides: HeroSlide[] = useMemo(
@@ -253,6 +258,9 @@ export function HeroBanner({
 
   const currentSlide = slides[activeIndex] ?? slides[0];
   const currentTarget = targetBySlideId[currentSlide.id] ?? null;
+  const targetPriceInfo = currentTarget
+    ? getVisiblePrices(currentTarget, isMember, config.pricingDisplay)
+    : null;
 
   const goPrev = () => {
     setActiveIndex(prev => (prev - 1 + slides.length) % slides.length);
@@ -498,7 +506,7 @@ export function HeroBanner({
                   <span className="font-semibold underline underline-offset-4 truncate max-w-[140px] sm:max-w-xs">
                     {displayName(currentTarget, lang)}
                   </span>
-                  {currentTarget.price > 0 && (
+                  {currentTarget.price > 0 && targetPriceInfo && (
                     <>
                       <span aria-hidden="true" className="hidden sm:inline opacity-40">
                         ·
@@ -506,7 +514,11 @@ export function HeroBanner({
                       <span
                         className={`hidden sm:inline tabular-nums font-bold shrink-0 ${currentSlide.featuredPriceClass}`}
                       >
-                        {currentTarget.price.toLocaleString()}원
+                        {targetPriceInfo.showMember && isMember
+                          ? `회원가 ${targetPriceInfo.memberPrice.toLocaleString()}원`
+                          : targetPriceInfo.showMember && targetPriceInfo.showRetail
+                          ? `${targetPriceInfo.retailPrice.toLocaleString()}원 · 회원가 ${targetPriceInfo.memberPrice.toLocaleString()}원`
+                          : `${targetPriceInfo.activePrice.toLocaleString()}원`}
                       </span>
                     </>
                   )}

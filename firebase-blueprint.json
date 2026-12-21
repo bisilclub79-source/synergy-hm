@@ -6,16 +6,49 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "minLength": 4, "maxLength": 24, "pattern": "^[a-z0-9_\\-]+$" },
+        "authProvider": { "type": "string", "maxLength": 30 },
         "email": { "type": "string", "maxLength": 200 },
         "displayName": { "type": "string", "maxLength": 120 },
         "photoURL": { "type": "string", "maxLength": 1000 },
         "phone": { "type": "string", "maxLength": 30 },
+        "membershipStatus": { "type": "string", "enum": ["member", "guest"], "description": "Admin-assigned customer pricing tier (independent of subscription)" },
+        "membershipNote": { "type": "string", "maxLength": 500 },
+        "membershipUpdatedAt": { "type": "string", "maxLength": 60 },
         "shippingAddress": { "type": "object", "description": "Default shipping address map (zip, address1, address2, memo)" },
         "cart": { "type": "array", "description": "Synced cart items (max 50 entries of { id, qty })" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "MemberIdRegistry": {
+      "title": "MemberIdRegistry",
+      "description": "Single-document lookup mapping a unique login memberId to uid and Firebase Auth email.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 4, "maxLength": 24, "pattern": "^[a-z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "uid", "authEmail", "createdAt"]
+    },
+    "EmailLookup": {
+      "title": "EmailLookup",
+      "description": "SHA-256 hashed email lookup for Find-ID without storing plaintext email or PII.",
+      "type": "object",
+      "properties": {
+        "emailHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "minLength": 4, "maxLength": 24, "pattern": "^[a-z0-9_\\-]+$" },
+        "provider": {
+          "type": "string",
+          "enum": ["password", "google", "apple", "emailLink", "kakao", "naver", "toss", "pass"]
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailHash", "uid", "provider", "updatedAt"]
     },
     "Admin": {
       "title": "Admin",
@@ -38,6 +71,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 200 },
         "englishName": { "type": "string", "maxLength": 200 },
         "price": { "type": "number" },
+        "memberPrice": { "type": "number", "description": "Member-exclusive price (KRW); 0 means unset/fallback to retail" },
         "category": {
           "type": "string",
           "enum": [
@@ -103,8 +137,9 @@
         "shop": { "type": "object" },
         "shipping": { "type": "object" },
         "assistant": { "type": "object" },
+        "pricingDisplay": { "type": "object", "description": "Visibility rules for retail vs member pricing for guest and member customers" },
         "paymentMode": { "type": "string", "enum": ["portone", "mock"] },
-        "portonePublic": { "type": "object", "description": "Public PortOne V2 client SDK identifiers (storeId and channelKeys only; never secrets)" },
+        "portonePublic": { "type": "object", "description": "Public PortOne V2 client SDK identifiers (storeId, payment channelKeys, and identityChannelKey only; never secrets)" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["shop", "shipping", "assistant", "paymentMode", "updatedAt"]
@@ -199,6 +234,14 @@
     "/meta/{docId}": {
       "schema": { "$ref": "#/entities/CatalogMeta" },
       "description": "Catalog seed and Storage migration status sentinel."
+    },
+    "/memberIds/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberIdRegistry" },
+      "description": "Unique member ID registry supporting single-doc availability check and ID login."
+    },
+    "/emailLookups/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailLookup" },
+      "description": "SHA-256 email hash registry supporting single-doc Find-ID lookup without plaintext PII."
     }
   }
 }

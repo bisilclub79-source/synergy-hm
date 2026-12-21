@@ -25,10 +25,13 @@ import {
   type ConcernTag,
   type Courier,
   type FullShopSettings,
+  type MembershipStatus,
   type OrderRecord,
   type OrderStatus,
   type PortOnePublicConfig,
+  type PricingDisplaySettings,
   type StoreFaq,
+  type UserProfile,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
@@ -37,6 +40,7 @@ import {
   isOptimizedStorageImageUrl,
   migrateImageUrlToStorage,
 } from './firebaseStorage';
+import { DEFAULT_PRICING_DISPLAY } from './pricing';
 
 export const DEFAULT_COURIERS: Courier[] = [
   { code: 'cj', name: 'CJ대한통운', trackingUrl: 'https://trace.cjlogistics.com/next/tracking.html?wblNo={no}', enabled: true },
@@ -84,6 +88,7 @@ export const DEFAULT_FULL_SETTINGS: FullShopSettings = {
     suggestions: ['피곤할 때 좋은 제품', '프로알지 먹는 방법', '눈 건강 제품 추천', '장 건강에 좋은 제품', '배송비는 얼마인가요?'],
     faqs: DEFAULT_FAQS,
   },
+  pricingDisplay: DEFAULT_PRICING_DISPLAY,
   paymentMode: 'mock',
 };
 
@@ -210,6 +215,7 @@ function buildProductFields(input: Partial<CatalogItem>, id: string) {
     name: s(input.name, 200) || 'Unnamed Product',
     englishName: s(input.englishName, 200),
     price: Math.round(num(input.price, 0, 100000000)),
+    memberPrice: Math.round(num(input.memberPrice, 0, 100000000)),
     category,
     legalType,
     status,
@@ -241,6 +247,7 @@ function docToCatalogItem(raw: Record<string, any>): CatalogItem {
     name: String(raw.name || ''),
     englishName: raw.englishName || undefined,
     price: Number(raw.price || 0),
+    memberPrice: Number(raw.memberPrice || 0),
     category: raw.category || 'Core Nutrition',
     legalType: raw.legalType || 'unverified',
     status: raw.status || 'active',
@@ -297,13 +304,21 @@ function sanitizePortOnePublic(raw?: Partial<PortOnePublicConfig> | null): PortO
   const channelKey = s(raw.channelKey, 120);
   const tossChannelKey = s(raw.tossChannelKey, 120);
   const paycoChannelKey = s(raw.paycoChannelKey, 120);
-  if (!storeId && !channelKey && !tossChannelKey && !paycoChannelKey) return undefined;
+  const identityChannelKey = s(raw.identityChannelKey, 120);
+  if (!storeId && !channelKey && !tossChannelKey && !paycoChannelKey && !identityChannelKey) return undefined;
   return {
     storeId,
     channelKey,
     ...(tossChannelKey ? { tossChannelKey } : {}),
     ...(paycoChannelKey ? { paycoChannelKey } : {}),
+    ...(identityChannelKey ? { identityChannelKey } : {}),
   };
+}
+
+function sanitizePricingDisplay(raw?: Partial<PricingDisplaySettings> | null): PricingDisplaySettings {
+  const guestView = raw?.guestView === 'both' ? 'both' : 'retail_only';
+  const memberView = raw?.memberView === 'member_only' ? 'member_only' : 'both';
+  return { guestView, memberView };
 }
 
 function normalizeShopSettings(data?: Partial<FullShopSettings>): FullShopSettings {
@@ -342,6 +357,7 @@ function normalizeShopSettings(data?: Partial<FullShopSettings>): FullShopSettin
         ? data.assistant.suggestions
         : DEFAULT_FULL_SETTINGS.assistant.suggestions,
     },
+    pricingDisplay: sanitizePricingDisplay(data.pricingDisplay),
     paymentMode: data.paymentMode === 'portone' || hasPortOnePublic ? 'portone' : 'mock',
     ...(portonePublic ? { portonePublic } : {}),
   };
@@ -531,6 +547,29 @@ export async function deleteProductFirestore(
   }
 }
 
+export async function updateProductPricesBatchAdmin(
+  updates: { id: string; price: number; memberPrice: number }[],
+): Promise<number> {
+  if (updates.length === 0) return 0;
+  try {
+    const CHUNK = 200;
+    for (let i = 0; i < updates.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const u of updates.slice(i, i + CHUNK)) {
+        batch.update(doc(db, 'products', u.id), {
+          price: Math.round(num(u.price, 0, 100000000)),
+          memberPrice: Math.round(num(u.memberPrice, 0, 100000000)),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return updates.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'products');
+  }
+}
+
 // ── Admin Settings & Meta ──
 
 export async function saveShopSettingsFirestore(next: FullShopSettings): Promise<FullShopSettings> {
@@ -540,10 +579,12 @@ export async function saveShopSettingsFirestore(next: FullShopSettings): Promise
     const hasPortOnePublic = Boolean(portonePublic?.storeId && portonePublic?.channelKey);
     const paymentMode: 'portone' | 'mock' =
       next.paymentMode === 'portone' || hasPortOnePublic ? 'portone' : 'mock';
+    const pricingDisplay = sanitizePricingDisplay(next.pricingDisplay);
     const payload: Record<string, unknown> = {
       shop: next.shop,
       shipping: next.shipping,
       assistant: next.assistant,
+      pricingDisplay,
       paymentMode,
       ...(portonePublic ? { portonePublic } : {}),
       updatedAt: serverTimestamp(),
@@ -551,6 +592,7 @@ export async function saveShopSettingsFirestore(next: FullShopSettings): Promise
     await setDoc(doc(db, 'settings', 'shop'), payload);
     return {
       ...next,
+      pricingDisplay,
       paymentMode,
       ...(portonePublic ? { portonePublic } : { portonePublic: undefined }),
     };
@@ -568,29 +610,33 @@ export async function syncServerPortOnePublicToFirestore(): Promise<void> {
     const res = await fetch('/api/payments/config');
     if (!res.ok) return;
     const cfg = await res.json();
-    if (cfg?.mode !== 'portone' || !cfg.storeId || !cfg.channelKey) return;
+    if (!cfg?.storeId || (!cfg.channelKey && !cfg.identityChannelKey)) return;
 
     const incoming = sanitizePortOnePublic({
       storeId: cfg.storeId,
-      channelKey: cfg.channelKey,
+      channelKey: cfg.channelKey || '',
       tossChannelKey: cfg.tossChannelKey,
       paycoChannelKey: cfg.paycoChannelKey,
+      identityChannelKey: cfg.identityChannelKey,
     });
     if (!incoming) return;
 
     const cur = await fetchShopSettings();
     const prev = cur.portonePublic;
+    const nextPaymentMode: 'portone' | 'mock' =
+      incoming.storeId && incoming.channelKey ? 'portone' : cur.paymentMode;
     const alreadySynced =
-      cur.paymentMode === 'portone' &&
+      cur.paymentMode === nextPaymentMode &&
       prev?.storeId === incoming.storeId &&
       prev?.channelKey === incoming.channelKey &&
       (prev?.tossChannelKey || '') === (incoming.tossChannelKey || '') &&
-      (prev?.paycoChannelKey || '') === (incoming.paycoChannelKey || '');
+      (prev?.paycoChannelKey || '') === (incoming.paycoChannelKey || '') &&
+      (prev?.identityChannelKey || '') === (incoming.identityChannelKey || '');
 
     if (alreadySynced) return;
     await saveShopSettingsFirestore({
       ...cur,
-      paymentMode: 'portone',
+      paymentMode: nextPaymentMode,
       portonePublic: incoming,
     });
   } catch {
@@ -655,11 +701,16 @@ export async function seedCatalogToFirestore(
 
       for (const item of slice) {
         const existing = existingMap.get(item.id);
-        // Preserve already-migrated Firebase Storage URL if present
+        // Preserve already-migrated Firebase Storage URL and admin-configured memberPrice if present
         const keepStorageUrl = existing?.imageUrl && isFirebaseStorageUrl(existing.imageUrl);
+        const preservedMemberPrice =
+          existing && existing.memberPrice !== undefined
+            ? Number(existing.memberPrice || 0)
+            : Number(item.memberPrice || 0);
         const fields = buildProductFields(
           {
             ...item,
+            memberPrice: preservedMemberPrice,
             imageUrl: keepStorageUrl ? existing.imageUrl : item.imageUrl,
             imageStoragePath: keepStorageUrl ? (existing.imageStoragePath || '') : '',
           },
@@ -1214,13 +1265,65 @@ export async function bulkShipOrdersAdminFirestore(
   return { updated: done.length, orderIds: done };
 }
 
-// ── Admin Users List (Admin-Only) ──
+// ── Admin Users / Customers Management (Admin-Only) ──
+
+function docToUserProfile(id: string, d: Record<string, any>): UserProfile {
+  return {
+    uid: String(d.uid || id),
+    memberId: typeof d.memberId === 'string' && d.memberId ? d.memberId : undefined,
+    authProvider: d.authProvider || undefined,
+    email: String(d.email || ''),
+    displayName: String(d.displayName || d.memberId || '고객'),
+    photoURL: d.photoURL || undefined,
+    phone: String(d.phone || ''),
+    membershipStatus: d.membershipStatus === 'member' ? 'member' : 'guest',
+    membershipNote: typeof d.membershipNote === 'string' ? d.membershipNote : undefined,
+    membershipUpdatedAt: typeof d.membershipUpdatedAt === 'string' ? d.membershipUpdatedAt : undefined,
+    shippingAddress: d.shippingAddress || undefined,
+    cart: Array.isArray(d.cart) ? d.cart : [],
+    createdAt: d.createdAt ? tsToIso(d.createdAt) : undefined,
+    updatedAt: d.updatedAt ? tsToIso(d.updatedAt) : undefined,
+  };
+}
 
 export async function fetchUsersCountAdmin(): Promise<number> {
   try {
-    const snap = await getDocs(query(collection(db, 'users'), limit(200)));
+    const snap = await getDocs(query(collection(db, 'users'), limit(500)));
     return snap.size;
   } catch {
     return 0;
+  }
+}
+
+export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
+  const path = 'users';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(500)));
+    return snap.docs
+      .map((d) => docToUserProfile(d.id, d.data()))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateUserMembershipAdmin(
+  uid: string,
+  params: { membershipStatus: MembershipStatus; membershipNote?: string },
+): Promise<{ membershipStatus: MembershipStatus; membershipNote: string; membershipUpdatedAt: string }> {
+  const path = `users/${uid}`;
+  const membershipStatus: MembershipStatus = params.membershipStatus === 'member' ? 'member' : 'guest';
+  const membershipNote = s(params.membershipNote, 500);
+  const membershipUpdatedAt = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      membershipStatus,
+      membershipNote,
+      membershipUpdatedAt,
+      updatedAt: serverTimestamp(),
+    });
+    return { membershipStatus, membershipNote, membershipUpdatedAt };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }

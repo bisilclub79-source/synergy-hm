@@ -3,9 +3,10 @@ import type { Product, ShopConfig } from './types';
 import { calcShipping, MAX_QTY_PER_ITEM } from './config/shop';
 import { useCatalog } from './store/catalog';
 import { useAuth } from './lib/auth';
+import { resolveUnitPrice } from './lib/pricing';
 
 export interface CartLine { id: string; qty: number }
-export interface ResolvedLine extends CartLine { product: Product; lineTotal: number }
+export interface ResolvedLine extends CartLine { product: Product; unitPrice: number; lineTotal: number }
 
 interface CartContextType {
   lines: CartLine[];
@@ -33,11 +34,13 @@ const STORAGE_KEY = 'synergy.cart.v1';
 
 export const isPurchasable = (p?: Product) => !!p && p.price > 0 && (p.status ?? 'active') === 'active';
 
-export const resolveLines = (lines: CartLine[], products: Product[]): ResolvedLine[] =>
+export const resolveLines = (lines: CartLine[], products: Product[], isMember = false): ResolvedLine[] =>
   lines
     .map(l => {
       const product = products.find(p => p.id === l.id);
-      return product && isPurchasable(product) ? { ...l, product, lineTotal: product.price * l.qty } : null;
+      if (!product || !isPurchasable(product)) return null;
+      const unitPrice = resolveUnitPrice(product, isMember);
+      return { ...l, product, unitPrice, lineTotal: unitPrice * l.qty };
     })
     .filter((l): l is ResolvedLine => !!l);
 
@@ -51,7 +54,7 @@ const clampQty = (q: number) => Math.max(1, Math.min(MAX_QTY_PER_ITEM, Math.floo
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const { products, config } = useCatalog();
-  const { user, profile, syncCart } = useAuth();
+  const { user, profile, isMember, syncCart } = useAuth();
   const [lines, setLines] = useState<CartLine[]>(() => {
     try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
   });
@@ -102,7 +105,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [uid, lines, syncCart]);
 
-  const resolved = useMemo(() => resolveLines(lines, products), [lines, products]);
+  const resolved = useMemo(() => resolveLines(lines, products, isMember), [lines, products, isMember]);
   const { subtotal, shipping, total } = summarize(resolved, config.shipping);
 
   const value: CartContextType = {

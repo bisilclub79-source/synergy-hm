@@ -4,13 +4,15 @@ import { useAuth } from '../lib/auth';
 import { DashboardPage, type AdminTab } from './DashboardPage';
 import { ProductsPage } from './ProductsPage';
 import { OrdersPage } from './OrdersPage';
+import { CustomersPage } from './CustomersPage';
 import { ShippingPage } from './ShippingPage';
-import { SettingsPage } from './SettingsPage';
+import { SettingsPage, type SettingsTab } from './SettingsPage';
 
 const NAV: { id: AdminTab; label: string }[] = [
   { id: 'dashboard', label: '대시보드' },
   { id: 'products', label: '제품관리' },
   { id: 'orders', label: '주문관리' },
+  { id: 'customers', label: '고객관리' },
   { id: 'shipping', label: '택배관리' },
   { id: 'settings', label: '세팅 · Firebase' },
 ];
@@ -18,6 +20,7 @@ const NAV: { id: AdminTab; label: string }[] = [
 export function AdminApp() {
   const { user, profile, isAdmin, authReady, busy, error, signInWithGoogle, signOut } = useAuth();
   const [tab, setTab] = useState<AdminTab>('dashboard');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('firebase');
 
   useEffect(() => {
     document.title = 'Synergy 관리자 · Firebase';
@@ -169,8 +172,16 @@ export function AdminApp() {
         {tab === 'dashboard' && <DashboardPage onNav={setTab} />}
         {tab === 'products' && <ProductsPage />}
         {tab === 'orders' && <OrdersPage />}
+        {tab === 'customers' && (
+          <CustomersPage
+            onOpenPricingSettings={() => {
+              setSettingsTab('pricing');
+              setTab('settings');
+            }}
+          />
+        )}
         {tab === 'shipping' && <ShippingPage />}
-        {tab === 'settings' && <SettingsPage />}
+        {tab === 'settings' && <SettingsPage initialTab={settingsTab} key={settingsTab} />}
       </main>
     </div>
   );
