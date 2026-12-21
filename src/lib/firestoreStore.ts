@@ -15,7 +15,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { getProducts } from '../data';
+import { getProducts, OFFICIAL_MEMBER_PRICES } from '../data';
 import { getProductInfo } from '../catalog';
 import { EN_NAMES } from '../productNames';
 import {
@@ -149,6 +149,7 @@ export function buildDefaultCatalog(): CatalogItem[] {
       id: sanitizeDocId(p.id),
       name: p.name,
       price: p.price,
+      memberPrice: p.memberPrice ?? OFFICIAL_MEMBER_PRICES[p.id] ?? 0,
       category: p.category,
       imageUrl: p.imageUrl || '',
       imageStoragePath: '',
@@ -242,12 +243,17 @@ function buildProductFields(input: Partial<CatalogItem>, id: string) {
 }
 
 function docToCatalogItem(raw: Record<string, any>): CatalogItem {
+  const id = String(raw.id || '');
+  const resolvedMemberPrice =
+    raw.memberPrice !== undefined && raw.memberPrice !== null
+      ? Number(raw.memberPrice || 0)
+      : (OFFICIAL_MEMBER_PRICES[id] ?? 0);
   return {
-    id: String(raw.id || ''),
+    id,
     name: String(raw.name || ''),
     englishName: raw.englishName || undefined,
     price: Number(raw.price || 0),
-    memberPrice: Number(raw.memberPrice || 0),
+    memberPrice: resolvedMemberPrice,
     category: raw.category || 'Core Nutrition',
     legalType: raw.legalType || 'unverified',
     status: raw.status || 'active',
@@ -570,6 +576,42 @@ export async function updateProductPricesBatchAdmin(
   }
 }
 
+export async function applyOfficialMemberPricesAdmin(): Promise<{ updated: number; totalMatched: number }> {
+  try {
+    const snap = await getDocs(query(collection(db, 'products'), limit(250)));
+    const targets: { id: string; memberPrice: number }[] = [];
+    let totalMatched = 0;
+
+    snap.docs.forEach((d) => {
+      const official = OFFICIAL_MEMBER_PRICES[d.id];
+      if (!official || official <= 0) return;
+      totalMatched++;
+      const data = d.data();
+      if (data.memberPrice !== official) {
+        targets.push({ id: d.id, memberPrice: official });
+      }
+    });
+
+    if (targets.length > 0) {
+      const CHUNK = 200;
+      for (let i = 0; i < targets.length; i += CHUNK) {
+        const batch = writeBatch(db);
+        for (const t of targets.slice(i, i + CHUNK)) {
+          batch.update(doc(db, 'products', t.id), {
+            memberPrice: Math.round(num(t.memberPrice, 0, 100000000)),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    }
+
+    return { updated: targets.length, totalMatched };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'products');
+  }
+}
+
 // ── Admin Settings & Meta ──
 
 export async function saveShopSettingsFirestore(next: FullShopSettings): Promise<FullShopSettings> {
@@ -703,10 +745,9 @@ export async function seedCatalogToFirestore(
         const existing = existingMap.get(item.id);
         // Preserve already-migrated Firebase Storage URL and admin-configured memberPrice if present
         const keepStorageUrl = existing?.imageUrl && isFirebaseStorageUrl(existing.imageUrl);
+        const existingMemberPrice = Number(existing?.memberPrice || 0);
         const preservedMemberPrice =
-          existing && existing.memberPrice !== undefined
-            ? Number(existing.memberPrice || 0)
-            : Number(item.memberPrice || 0);
+          existingMemberPrice > 0 ? existingMemberPrice : Number(item.memberPrice || 0);
         const fields = buildProductFields(
           {
             ...item,

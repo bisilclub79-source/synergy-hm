@@ -11,6 +11,7 @@ import { useAuth } from '../lib/auth';
 import { getVisiblePrices, resolveUnitPrice } from '../lib/pricing';
 import { ProductVisual } from './ProductVisual';
 import { ProductDetailPoster } from './ProductDetailPoster';
+import { NumericInput } from './NumericInput';
 
 interface ProductDetailProps {
   product: Product;
@@ -31,18 +32,13 @@ function QtyStepper({ value, onChange }: { value: number; onChange: (n: number) 
       >
         −
       </button>
-      <input
+      <NumericInput
         value={value}
-        onChange={(e) =>
-          onChange(
-            Math.max(
-              1,
-              Math.min(MAX_QTY_PER_ITEM, Number(e.target.value.replace(/\D/g, '')) || 1),
-            ),
-          )
-        }
+        min={1}
+        max={MAX_QTY_PER_ITEM}
+        onChange={onChange}
+        aria-label="수량 입력"
         className="w-12 h-10 text-center text-sm font-semibold text-slate-900 tabular-nums outline-none border-x border-slate-300"
-        inputMode="numeric"
       />
       <button
         type="button"

@@ -8,6 +8,7 @@ import {
   saveShopSettingsFirestore,
   updateOrderAdminFirestore,
 } from '../lib/firestoreStore';
+import { NumericInput } from '../components/NumericInput';
 
 const inputCls = 'w-full h-10 px-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand';
 
@@ -255,19 +256,19 @@ export function ShippingPage() {
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <label className="block">
                 <span className="block text-xs font-semibold text-gray-600 mb-1.5">기본 배송비 (원)</span>
-                <input className={inputCls} type="number" value={settings.shipping.fee} onChange={e => patchShip('fee', Number(e.target.value) || 0)} />
+                <NumericInput className={inputCls} value={settings.shipping.fee} onChange={val => patchShip('fee', val)} placeholder="0" />
               </label>
               <label className="block">
                 <span className="block text-xs font-semibold text-gray-600 mb-1.5">무료배송 기준금액 (원)</span>
-                <input className={inputCls} type="number" value={settings.shipping.freeThreshold} onChange={e => patchShip('freeThreshold', Number(e.target.value) || 0)} />
+                <NumericInput className={inputCls} value={settings.shipping.freeThreshold} onChange={val => patchShip('freeThreshold', val)} placeholder="0" />
               </label>
               <label className="block">
                 <span className="block text-xs font-semibold text-gray-600 mb-1.5">제주 추가 배송비 (원)</span>
-                <input className={inputCls} type="number" value={settings.shipping.jejuExtraFee} onChange={e => patchShip('jejuExtraFee', Number(e.target.value) || 0)} />
+                <NumericInput className={inputCls} value={settings.shipping.jejuExtraFee} onChange={val => patchShip('jejuExtraFee', val)} placeholder="0" />
               </label>
               <label className="block">
                 <span className="block text-xs font-semibold text-gray-600 mb-1.5">반품 왕복 배송비 (원)</span>
-                <input className={inputCls} type="number" value={settings.shipping.returnFee} onChange={e => patchShip('returnFee', Number(e.target.value) || 0)} />
+                <NumericInput className={inputCls} value={settings.shipping.returnFee} onChange={val => patchShip('returnFee', val)} placeholder="0" />
               </label>
             </div>
             <label className="block">

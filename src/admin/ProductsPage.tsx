@@ -7,6 +7,7 @@ import {
 } from '../types';
 import { CONCERN_LABEL, CONCERN_ORDER, LEGAL_COLOR, LEGAL_LABEL } from '../catalog';
 import {
+  applyOfficialMemberPricesAdmin,
   deleteProductFirestore,
   fetchAllProductsAdmin,
   migrateProductImagesToStorage,
@@ -17,6 +18,7 @@ import {
   updateProductPricesBatchAdmin,
   type StorageMigrationProgress,
 } from '../lib/firestoreStore';
+import { OFFICIAL_MEMBER_PRICES } from '../data';
 import {
   formatBytes,
   isFirebaseStorageUrl,
@@ -30,6 +32,7 @@ import {
   generateDetailPosterBlobs,
 } from '../lib/detailPosterGenerator';
 import { FirebaseSyncPanel } from '../components/FirebaseSyncPanel';
+import { NumericInput, OptionalNumericInput } from '../components/NumericInput';
 
 const CAT_LABEL: Record<Category, string> = {
   'Core Nutrition': '코어 뉴트리션',
@@ -157,6 +160,26 @@ export function ProductsPage() {
       load();
     } catch (e: any) {
       setErr(e?.message || '가격 일괄 저장 중 오류가 발생했습니다.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleApplyOfficialMemberPrices = async () => {
+    setSyncing(true);
+    setErr('');
+    setNotice('공식 회원가 64건을 Firestore에 일괄 반영하는 중…');
+    try {
+      const res = await applyOfficialMemberPricesAdmin();
+      setNotice(
+        res.updated > 0
+          ? `공식 회원가 ${res.updated}건(총 ${res.totalMatched}건 확인)이 Firestore에 반영되었습니다.`
+          : `확인된 ${res.totalMatched}개 제품의 공식 회원가가 이미 Firestore에 최신 상태로 반영되어 있습니다.`,
+      );
+      load();
+    } catch (e: any) {
+      setErr(e?.message || '공식 회원가 일괄 반영 중 오류가 발생했습니다.');
+      setNotice('');
     } finally {
       setSyncing(false);
     }
@@ -321,6 +344,14 @@ export function ProductsPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            onClick={handleApplyOfficialMemberPrices}
+            disabled={syncing || items.length === 0}
+            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-brand/40 bg-brand-soft text-brand-dark text-xs font-bold hover:bg-brand/15 disabled:opacity-50"
+          >
+            <Database className="w-3.5 h-3.5" />
+            공식 회원가 {Object.keys(OFFICIAL_MEMBER_PRICES).length}건 Firestore 반영
+          </button>
           <button
             onClick={handleSeedFirestore}
             disabled={syncing}
@@ -512,17 +543,15 @@ export function ProductsPage() {
                       </td>
                       <td className="px-3 py-3 text-right font-semibold whitespace-nowrap tabular-nums">
                         {quickPriceMode ? (
-                          <input
-                            type="number"
-                            min={0}
-                            step={100}
+                          <NumericInput
                             value={draft.price}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setPriceDrafts((prev) => ({
                                 ...prev,
-                                [item.id]: { ...draft, price: Number(e.target.value) || 0 },
+                                [item.id]: { ...draft, price: val },
                               }))
                             }
+                            placeholder="0"
                             className="w-28 h-8 px-2 text-right rounded border border-gray-300 text-xs font-semibold bg-white outline-none focus:border-brand"
                           />
                         ) : item.price > 0 ? (
@@ -533,17 +562,15 @@ export function ProductsPage() {
                       </td>
                       <td className="px-3 py-3 text-right font-semibold whitespace-nowrap tabular-nums">
                         {quickPriceMode ? (
-                          <input
-                            type="number"
-                            min={0}
-                            step={100}
+                          <NumericInput
                             value={draft.memberPrice}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setPriceDrafts((prev) => ({
                                 ...prev,
-                                [item.id]: { ...draft, memberPrice: Number(e.target.value) || 0 },
+                                [item.id]: { ...draft, memberPrice: val },
                               }))
                             }
+                            placeholder="0"
                             className="w-28 h-8 px-2 text-right rounded border border-brand/40 text-xs font-semibold text-brand-dark bg-white outline-none focus:border-brand"
                           />
                         ) : (item.memberPrice ?? 0) > 0 ? (
@@ -783,7 +810,7 @@ function ProductEditor({
               </select>
             </Label>
             <Label text="일반가 / 소비자가 (원) — 0이면 '가격 미확인' 표시">
-              <input className={inputCls} type="number" min={0} step={10} value={form.price} onChange={e => patch('price', Number(e.target.value) || 0)} />
+              <NumericInput className={inputCls} value={form.price} onChange={val => patch('price', val)} placeholder="0" />
             </Label>
             <Label
               text={
@@ -792,7 +819,7 @@ function ProductEditor({
                   : '회원가 (원) — 0이면 회원에게도 일반가 적용'
               }
             >
-              <input className={inputCls} type="number" min={0} step={10} value={form.memberPrice ?? 0} onChange={e => patch('memberPrice', Number(e.target.value) || 0)} />
+              <NumericInput className={inputCls} value={form.memberPrice ?? 0} onChange={val => patch('memberPrice', val)} placeholder="0" />
             </Label>
             <Label text="판매 상태">
               <select className={inputCls} value={form.status} onChange={e => patch('status', e.target.value as ProductStatus)}>
@@ -808,7 +835,7 @@ function ProductEditor({
               <input className={inputCls} value={form.spec ?? ''} onChange={e => patch('spec', e.target.value)} placeholder="예: 총 360g (12g × 30포)" />
             </Label>
             <Label text="목록 정렬 순서 (작을수록 앞)">
-              <input className={inputCls} type="number" value={form.sortOrder} onChange={e => patch('sortOrder', Number(e.target.value) || 0)} />
+              <NumericInput className={inputCls} value={form.sortOrder} onChange={val => patch('sortOrder', val)} placeholder="0" />
             </Label>
           </div>
         )}
@@ -1024,7 +1051,7 @@ function ProductEditor({
                   <div key={i} className="grid sm:grid-cols-[1fr_1fr_120px_auto] gap-2">
                     <input className={inputCls} placeholder="영양소명" value={n.name} onChange={e => patch('nutrition', (form.nutrition ?? []).map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
                     <input className={inputCls} placeholder="함량 (예: 60mg)" value={n.amount} onChange={e => patch('nutrition', (form.nutrition ?? []).map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))} />
-                    <input className={inputCls} type="number" placeholder="기준치 %" value={n.pct ?? ''} onChange={e => patch('nutrition', (form.nutrition ?? []).map((x, j) => (j === i ? { ...x, pct: e.target.value === '' ? undefined : Number(e.target.value) } : x)))} />
+                    <OptionalNumericInput className={inputCls} placeholder="기준치 %" value={n.pct} onChange={val => patch('nutrition', (form.nutrition ?? []).map((x, j) => (j === i ? { ...x, pct: val } : x)))} />
                     <button type="button" onClick={() => patch('nutrition', (form.nutrition ?? []).filter((_, j) => j !== i))} className="px-3 h-10 rounded-lg border border-gray-200 text-xs text-red-500">삭제</button>
                   </div>
                 ))}
@@ -1092,7 +1119,7 @@ function ProductEditor({
                       {allProducts.filter(p => p.id !== form.id).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
                     <input className={inputCls} placeholder="구성품명" value={c.name} onChange={e => patch('components', (form.components ?? []).map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-                    <input className={inputCls} type="number" min={1} value={c.qty} onChange={e => patch('components', (form.components ?? []).map((x, j) => (j === i ? { ...x, qty: Number(e.target.value) || 1 } : x)))} />
+                    <NumericInput className={inputCls} min={1} value={c.qty} onChange={val => patch('components', (form.components ?? []).map((x, j) => (j === i ? { ...x, qty: val } : x)))} />
                     <button type="button" onClick={() => patch('components', (form.components ?? []).filter((_, j) => j !== i))} className="px-3 h-10 rounded-lg border border-gray-200 text-xs text-red-500">삭제</button>
                   </div>
                 ))}
