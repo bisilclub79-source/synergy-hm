@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Check, CloudUpload, Copy, CreditCard, Database, ExternalLink, HardDrive, PlugZap, ShieldCheck } from 'lucide-react';
-import type { FullShopSettings, StoreFaq } from '../types';
+import { Check, CloudUpload, Copy, CreditCard, Database, ExternalLink, Globe, HardDrive, PlugZap, Search, ShieldCheck } from 'lucide-react';
+import type { FullShopSettings, SeoSettings, StoreFaq } from '../types';
 import { FIREBASE_CONFIG_SUMMARY } from '../lib/firebase';
 import { useAuth } from '../lib/auth';
 import { adminApi } from './api';
@@ -14,14 +14,16 @@ import {
   type CatalogMeta,
   type StorageMigrationProgress,
 } from '../lib/firestoreStore';
-import { DEFAULT_PRICING_DISPLAY } from '../lib/pricing';
+import { calculateDiscountedPrice, DEFAULT_PRICING_DISPLAY, getCommonMemberPolicy } from '../lib/pricing';
+import { DEFAULT_SEO_SETTINGS, extractVerificationToken, sanitizeSeoSettings, sanitizeVerificationFilename } from '../lib/seo';
 import { isFirebaseStorageUrl, STORAGE_RULES_SNIPPET } from '../lib/firebaseStorage';
 import { FirebaseSyncPanel } from '../components/FirebaseSyncPanel';
+import { NumericInput } from '../components/NumericInput';
 
 const inputCls = 'w-full h-10 px-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
 const textareaCls = 'w-full p-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
 
-export type SettingsTab = 'firebase' | 'pricing' | 'portone' | 'shop' | 'assistant';
+export type SettingsTab = 'firebase' | 'pricing' | 'seo' | 'portone' | 'shop' | 'assistant';
 
 interface PortOneForm {
   storeId: string;
@@ -51,6 +53,7 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedRedirect, setCopiedRedirect] = useState(false);
+  const [copiedSeoKey, setCopiedSeoKey] = useState<string | null>(null);
   const [migProgress, setMigProgress] = useState<StorageMigrationProgress | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [portone, setPortone] = useState<PortOneForm>({
@@ -274,18 +277,51 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
   const tabs: { id: SettingsTab; label: string }[] = [
     { id: 'firebase', label: 'Firebase Firestore · Storage 연동' },
     { id: 'pricing', label: '회원 · 가격 표시 설정' },
+    { id: 'seo', label: '검색엔진 · SEO (구글·네이버)' },
     { id: 'portone', label: '결제 · 간편인증 (PortOne · SNS)' },
     { id: 'shop', label: '쇼핑몰 기본 정보' },
     { id: 'assistant', label: '제품 검색 · FAQ' },
   ];
 
   const pricingDisplay = s.pricingDisplay ?? DEFAULT_PRICING_DISPLAY;
+  const seo: SeoSettings = s.seo ?? DEFAULT_SEO_SETTINGS;
+  const activeSeoOrigin = seo.siteUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+
+  const updateSeo = (patch: Partial<SeoSettings>) => {
+    setS(cur => (cur ? { ...cur, seo: { ...(cur.seo ?? DEFAULT_SEO_SETTINGS), ...patch } } : cur));
+  };
+
+  const saveSeoSettings = async () => {
+    const cleaned = sanitizeSeoSettings(seo);
+    const next: FullShopSettings = { ...s, seo: cleaned };
+    setBusy(true);
+    setMsg(null);
+    try {
+      const updated = await saveShopSettingsFirestore(next);
+      setS(updated);
+      await fetch('/api/seo/refresh', { method: 'POST' }).catch(() => undefined);
+      setMsg({
+        ok: true,
+        text: '검색엔진(SEO) 및 구글·네이버 소유확인 설정이 저장되어 즉시 반영되었습니다.',
+      });
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message || 'SEO 설정 저장에 실패했습니다.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copySeoText = (key: string, text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedSeoKey(key);
+    setTimeout(() => setCopiedSeoKey(cur => (cur === key ? null : cur)), 2000);
+  };
 
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-bold text-gray-900">세팅 · Firebase</h1>
-        <p className="text-sm text-gray-500 mt-0.5">Firebase Firestore 데이터베이스, Firebase Storage 이미지 보관, 쇼핑몰 정보 및 FAQ를 관리합니다.</p>
+        <p className="text-sm text-gray-500 mt-0.5">Firebase Firestore 데이터베이스, 검색엔진(SEO) 등록, 결제 및 쇼핑몰 정보를 관리합니다.</p>
       </div>
 
       <div className="flex flex-wrap gap-1 border-b border-gray-200">
@@ -443,165 +479,268 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
         </div>
       )}
 
-      {tab === 'pricing' && (
-        <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-6">
-          <div>
-            <h2 className="text-base font-bold text-gray-900">회원 · 비회원 가격 표시 정책 설정</h2>
-            <p className="text-xs text-gray-500 mt-1 leading-relaxed">
-              관리자 → <b>고객관리</b>에서 부여한 <b>회원 / 비회원</b> 자격(정기구독 유무와 별개)에 따라 쇼핑몰 화면에 일반가와 회원가를 어떻게 표시할지 선택합니다. 실제 결제 단가는 항상 회원은 회원가, 비회원은 일반가로 적용됩니다.
-            </p>
-          </div>
+      {tab === 'pricing' && (() => {
+        const commonPolicy = getCommonMemberPolicy(pricingDisplay);
+        const sampleMemberPrice =
+          commonPolicy.type === 'eagles'
+            ? 70000
+            : calculateDiscountedPrice(100000, commonPolicy.discountRate);
 
-          <div className="grid md:grid-cols-2 gap-5">
-            {/* 비회원 표시 설정 */}
-            <div className="rounded-2xl border border-gray-200 p-5 space-y-3 bg-gray-50/50">
+        return (
+          <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-6">
+            <div>
+              <h2 className="text-base font-bold text-gray-900">회원 · 비회원 가격 정책 및 표시 설정</h2>
+              <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                <b>미로그인</b> 상태에는 비회원가(가격)만 표시되고, <b>로그인 후</b>에는 비회원가와 회원가가 함께 표시되며 <b>회원 자격</b> 고객에게는 정해진 노출회원가가 적용됩니다. 개별 제품별 할인율(%) 또는 할인가격은 <b>제품관리 → 노출회원가</b>에서 설정할 수 있습니다.
+              </p>
+            </div>
+
+            {/* 공통회원가 적용 기준 */}
+            <div className="rounded-2xl border border-brand/30 bg-brand-soft/20 p-5 space-y-4">
               <div>
-                <div className="text-xs font-bold text-gray-400 uppercase tracking-wider">GUEST VIEW</div>
-                <h3 className="text-sm font-bold text-gray-900 mt-0.5">비회원에게 표시할 가격</h3>
+                <div className="text-xs font-bold text-brand-dark uppercase tracking-wider">COMMON MEMBER PRICING</div>
+                <h3 className="text-sm font-bold text-gray-900 mt-0.5">공통회원가 적용 방식 (회원 일괄 적용)</h3>
               </div>
-              <div className="space-y-2.5">
-                {([
-                  {
-                    value: 'retail_only' as const,
-                    title: '일반가만 표시',
-                    desc: '비회원(미로그인 또는 비회원 자격)에게는 일반가만 깔끔하게 노출합니다.',
-                  },
-                  {
-                    value: 'both' as const,
-                    title: '일반가 · 회원가 모두 표시',
-                    desc: '비회원에게도 일반가와 함께 회원가를 표시해 회원 할인 혜택을 안내합니다.',
-                  },
-                ]).map((opt) => {
-                  const selected = pricingDisplay.guestView === opt.value;
-                  return (
-                    <label
-                      key={opt.value}
-                      className={`block rounded-xl border p-3.5 cursor-pointer transition-colors ${
-                        selected
-                          ? 'border-gray-900 bg-white ring-1 ring-gray-900/10'
-                          : 'border-gray-200 bg-white hover:border-gray-300'
-                      }`}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <input
-                          type="radio"
-                          name="guestView"
-                          checked={selected}
-                          onChange={() =>
-                            setS({
-                              ...s,
-                              pricingDisplay: { ...pricingDisplay, guestView: opt.value },
-                            })
-                          }
-                          className="mt-1 accent-gray-900"
-                        />
-                        <div>
-                          <div className="text-sm font-bold text-gray-900">{opt.title}</div>
-                          <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">{opt.desc}</p>
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 회원 표시 설정 */}
-            <div className="rounded-2xl border border-brand/25 p-5 space-y-3 bg-brand-soft/20">
-              <div>
-                <div className="text-xs font-bold text-brand-dark uppercase tracking-wider">MEMBER VIEW</div>
-                <h3 className="text-sm font-bold text-gray-900 mt-0.5">회원에게 표시할 가격</h3>
-              </div>
-              <div className="space-y-2.5">
-                {([
-                  {
-                    value: 'member_only' as const,
-                    title: '회원가만 표시',
-                    desc: '회원 자격이 부여된 고객에게는 적용되는 회원가만 단독으로 표시합니다. (회원가 미설정 제품은 일반가 표시)',
-                  },
-                  {
-                    value: 'both' as const,
-                    title: '일반가 · 회원가 모두 표시',
-                    desc: '회원에게 일반가(참고가)와 회원가를 함께 표시해 할인 혜택을 보여줍니다.',
-                  },
-                ]).map((opt) => {
-                  const selected = pricingDisplay.memberView === opt.value;
-                  return (
-                    <label
-                      key={opt.value}
-                      className={`block rounded-xl border p-3.5 cursor-pointer transition-colors ${
-                        selected
-                          ? 'border-brand bg-white ring-1 ring-brand/20'
-                          : 'border-gray-200 bg-white hover:border-brand/40'
-                      }`}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <input
-                          type="radio"
-                          name="memberView"
-                          checked={selected}
-                          onChange={() =>
-                            setS({
-                              ...s,
-                              pricingDisplay: { ...pricingDisplay, memberView: opt.value },
-                            })
-                          }
-                          className="mt-1 accent-brand"
-                        />
-                        <div>
-                          <div className="text-sm font-bold text-gray-900">{opt.title}</div>
-                          <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">{opt.desc}</p>
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Preview */}
-          <div className="rounded-2xl border border-gray-200 bg-gray-50 p-5 space-y-3">
-            <div className="text-xs font-bold text-gray-500">쇼핑몰 화면 미리보기 (예: 일반가 100,000원 / 회원가 80,000원)</div>
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-1.5">
-                <div className="text-xs font-semibold text-gray-500">비회원 고객 화면</div>
-                {pricingDisplay.guestView === 'both' ? (
-                  <div className="space-y-0.5 tabular-nums">
-                    <div className="text-base font-extrabold text-gray-900">일반가 100,000원</div>
-                    <div className="text-xs font-bold text-brand-dark">회원가 80,000원</div>
+              <div className="grid md:grid-cols-2 gap-3.5">
+                <div
+                  onClick={() =>
+                    setS({
+                      ...s,
+                      pricingDisplay: { ...pricingDisplay, memberPricingType: 'discount_rate' },
+                    })
+                  }
+                  className={`rounded-xl border p-4 cursor-pointer transition-colors space-y-2.5 bg-white ${
+                    commonPolicy.type === 'discount_rate'
+                      ? 'border-brand ring-1 ring-brand/20'
+                      : 'border-gray-200 hover:border-gray-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="settingsCommonType"
+                      checked={commonPolicy.type === 'discount_rate'}
+                      onChange={() =>
+                        setS({
+                          ...s,
+                          pricingDisplay: { ...pricingDisplay, memberPricingType: 'discount_rate' },
+                        })
+                      }
+                      className="accent-brand"
+                    />
+                    <span className="text-sm font-bold text-gray-900">일반가 대비 할인율 (%) 직접 입력</span>
                   </div>
-                ) : (
-                  <div className="text-base font-extrabold text-gray-900 tabular-nums">일반가 100,000원</div>
-                )}
-              </div>
-
-              <div className="bg-white rounded-xl border border-brand/30 p-4 space-y-1.5">
-                <div className="text-xs font-semibold text-brand-dark">회원 자격 고객 화면</div>
-                {pricingDisplay.memberView === 'both' ? (
-                  <div className="space-y-0.5 tabular-nums">
-                    <div className="text-xs text-gray-400 line-through">일반가 100,000원</div>
-                    <div className="text-base font-extrabold text-brand-dark">회원가 80,000원 (20%↓)</div>
+                  <div className="flex flex-wrap items-center gap-2 pl-5" onClick={(e) => e.stopPropagation()}>
+                    <div className="inline-flex items-center gap-1.5 bg-gray-50 border border-gray-300 rounded-lg px-2.5 h-9 focus-within:border-brand focus-within:bg-white">
+                      <NumericInput
+                        value={commonPolicy.discountRate}
+                        min={0}
+                        max={99}
+                        onChange={(val) =>
+                          setS({
+                            ...s,
+                            pricingDisplay: {
+                              ...pricingDisplay,
+                              memberPricingType: 'discount_rate',
+                              memberDiscountRate: val,
+                            },
+                          })
+                        }
+                        placeholder="0"
+                        className="w-14 text-right text-sm font-extrabold text-gray-900 outline-none bg-transparent tabular-nums"
+                      />
+                      <span className="text-xs font-bold text-gray-500">% 할인</span>
+                    </div>
+                    {[5, 10, 15, 20, 25, 30].map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() =>
+                          setS({
+                            ...s,
+                            pricingDisplay: {
+                              ...pricingDisplay,
+                              memberPricingType: 'discount_rate',
+                              memberDiscountRate: r,
+                            },
+                          })
+                        }
+                        className={`h-8 px-2.5 rounded-lg text-xs font-bold border ${
+                          commonPolicy.type === 'discount_rate' && commonPolicy.discountRate === r
+                            ? 'bg-brand text-white border-brand'
+                            : 'bg-white text-gray-600 border-gray-200 hover:border-brand/50'
+                        }`}
+                      >
+                        {r}%
+                      </button>
+                    ))}
                   </div>
-                ) : (
-                  <div className="text-base font-extrabold text-brand-dark tabular-nums">회원가 80,000원</div>
-                )}
+                </div>
+
+                <div
+                  onClick={() =>
+                    setS({
+                      ...s,
+                      pricingDisplay: { ...pricingDisplay, memberPricingType: 'eagles' },
+                    })
+                  }
+                  className={`rounded-xl border p-4 cursor-pointer transition-colors space-y-1.5 bg-white ${
+                    commonPolicy.type === 'eagles'
+                      ? 'border-brand ring-1 ring-brand/20'
+                      : 'border-gray-200 hover:border-gray-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="settingsCommonType"
+                      checked={commonPolicy.type === 'eagles'}
+                      onChange={() =>
+                        setS({
+                          ...s,
+                          pricingDisplay: { ...pricingDisplay, memberPricingType: 'eagles' },
+                        })
+                      }
+                      className="accent-brand"
+                    />
+                    <span className="text-sm font-bold text-gray-900">이글스 가격 (제품별 특별 지정가)</span>
+                  </div>
+                  <p className="text-xs text-gray-500 pl-5 leading-relaxed">
+                    제품관리에 입력한 <b>이글스 가격</b>을 공통회원가로 일괄 적용합니다.
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => saveSettings(s, '회원 · 가격 표시 설정이 Firestore에 저장되었습니다.')}
-              disabled={busy}
-              className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50"
-            >
-              가격 표시 설정 저장
-            </button>
+            <div className="grid md:grid-cols-2 gap-5">
+              {/* 로그인 상태별 기본 표시 규칙 안내 */}
+              <div className="rounded-2xl border border-gray-200 p-5 space-y-3 bg-gray-50/50">
+                <div>
+                  <div className="text-xs font-bold text-gray-400 uppercase tracking-wider">LOGIN & GUEST VIEW</div>
+                  <h3 className="text-sm font-bold text-gray-900 mt-0.5">미로그인 · 로그인 비회원 표시 규칙</h3>
+                </div>
+                <div className="space-y-2.5 text-xs">
+                  <div className="rounded-xl border border-gray-200 bg-white p-3.5 space-y-1">
+                    <div className="text-sm font-bold text-gray-900">미로그인 방문자</div>
+                    <p className="text-gray-500 leading-relaxed">
+                      로그인 전에는 <b>비회원가(가격만)</b> 단독으로 표시되며 회원가는 숨겨집니다.
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-gray-200 bg-white p-3.5 space-y-1">
+                    <div className="text-sm font-bold text-gray-900">로그인한 비회원 고객</div>
+                    <p className="text-gray-500 leading-relaxed">
+                      로그인 후에는 <b>일반가(가격)와 노출회원가(회원가)</b>를 모두 표시하여 회원 혜택을 안내하며, 결제 시 일반가가 적용됩니다.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* 회원 표시 설정 */}
+              <div className="rounded-2xl border border-brand/25 p-5 space-y-3 bg-brand-soft/20">
+                <div>
+                  <div className="text-xs font-bold text-brand-dark uppercase tracking-wider">MEMBER VIEW</div>
+                  <h3 className="text-sm font-bold text-gray-900 mt-0.5">로그인한 회원에게 표시할 가격</h3>
+                </div>
+                <div className="space-y-2.5">
+                  {([
+                    {
+                      value: 'both' as const,
+                      title: '가격 · 회원가 모두 표시 (권장)',
+                      desc: '회원에게 기존 가격(취소선)과 적용되는 회원가를 함께 표시합니다.',
+                    },
+                    {
+                      value: 'member_only' as const,
+                      title: '회원가만 단독 표시',
+                      desc: '회원 자격이 부여된 고객에게는 적용되는 회원가만 단독으로 표시합니다.',
+                    },
+                  ]).map((opt) => {
+                    const selected = pricingDisplay.memberView === opt.value;
+                    return (
+                      <label
+                        key={opt.value}
+                        className={`block rounded-xl border p-3.5 cursor-pointer transition-colors ${
+                          selected
+                            ? 'border-brand bg-white ring-1 ring-brand/20'
+                            : 'border-gray-200 bg-white hover:border-brand/40'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <input
+                            type="radio"
+                            name="memberView"
+                            checked={selected}
+                            onChange={() =>
+                              setS({
+                                ...s,
+                                pricingDisplay: { ...pricingDisplay, memberView: opt.value },
+                              })
+                            }
+                            className="mt-1 accent-brand"
+                          />
+                          <div>
+                            <div className="text-sm font-bold text-gray-900">{opt.title}</div>
+                            <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">{opt.desc}</p>
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Preview */}
+            <div className="rounded-2xl border border-gray-200 bg-gray-50 p-5 space-y-3">
+              <div className="text-xs font-bold text-gray-500">
+                쇼핑몰 화면 미리보기 (예: 일반가 100,000원 / 공통회원가: {commonPolicy.summaryLabel})
+              </div>
+              <div className="grid sm:grid-cols-3 gap-4">
+                <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-1.5">
+                  <div className="text-xs font-semibold text-gray-500">미로그인 상태</div>
+                  <div className="text-base font-extrabold text-gray-900 tabular-nums">100,000원</div>
+                </div>
+
+                <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-1.5">
+                  <div className="text-xs font-semibold text-gray-600">로그인 · 비회원</div>
+                  <div className="space-y-0.5 tabular-nums">
+                    <div className="text-base font-extrabold text-gray-900">100,000원</div>
+                    <div className="text-xs font-bold text-brand-dark">
+                      회원가 {sampleMemberPrice.toLocaleString('ko-KR')}원
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-xl border border-brand/30 p-4 space-y-1.5">
+                  <div className="text-xs font-semibold text-brand-dark">로그인 · 회원</div>
+                  {pricingDisplay.memberView === 'both' ? (
+                    <div className="space-y-0.5 tabular-nums">
+                      <div className="text-xs text-gray-400 line-through">100,000원</div>
+                      <div className="text-base font-extrabold text-brand-dark">
+                        회원가 {sampleMemberPrice.toLocaleString('ko-KR')}원
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-base font-extrabold text-brand-dark tabular-nums">
+                      회원가 {sampleMemberPrice.toLocaleString('ko-KR')}원
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => saveSettings(s, '회원 · 가격 정책 및 표시 설정이 Firestore에 저장되었습니다.')}
+                disabled={busy}
+                className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50"
+              >
+                가격 설정 저장
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {tab === 'portone' && (
         <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-5">
@@ -785,6 +924,243 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
             >
               결제 · 간편인증 설정 저장
             </button>
+          </div>
+        </div>
+      )}
+
+      {tab === 'seo' && (
+        <div className="space-y-5">
+          {/* 1. SEO 기본 메타 정보 */}
+          <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                  <Search className="w-4 h-4 text-brand" />
+                  검색 결과 노출 정보 (시너지에이치엠 SEO)
+                </h2>
+                <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                  네이버·구글 검색 결과와 카카오톡/SNS 공유 시 표시되는 제목, 설명, 키워드, 대표 이미지를 설정합니다. 서버가 HTML에 직접 삽입하므로 검색 로봇이 즉시 읽을 수 있습니다.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <Globe className="w-3.5 h-3.5" />
+                SSR 메타 · JSON-LD 활성
+              </span>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-4">
+              <Field label="대표 도메인 (Canonical URL)">
+                <div className="flex gap-2">
+                  <input
+                    className={`${inputCls} font-mono`}
+                    value={seo.siteUrl}
+                    onChange={e => updateSeo({ siteUrl: e.target.value })}
+                    placeholder="https://synergy-hm.com (미입력 시 현재 접속 주소 사용)"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => updateSeo({ siteUrl: window.location.origin })}
+                    className="h-10 px-3 rounded-lg border border-gray-200 bg-gray-50 text-xs font-semibold text-gray-700 hover:bg-gray-100 whitespace-nowrap shrink-0"
+                  >
+                    현재 주소 채우기
+                  </button>
+                </div>
+              </Field>
+              <Field label="대표 공유 이미지 URL (og:image)">
+                <input
+                  className={inputCls}
+                  value={seo.ogImage}
+                  onChange={e => updateSeo({ ogImage: e.target.value })}
+                  placeholder="https://..."
+                />
+              </Field>
+            </div>
+
+            <Field label="사이트 제목 (<title>, 네이버·구글 검색 결과 제목 — 30~60자 권장)">
+              <input
+                className={inputCls}
+                value={seo.title}
+                onChange={e => updateSeo({ title: e.target.value })}
+                placeholder="시너지에이치엠(Synergy HM) | 시너지월드와이드 공식 제품 쇼핑몰"
+              />
+            </Field>
+
+            <Field label="사이트 설명 (<meta description>, 검색 결과 요약문 — 70~150자 권장)">
+              <textarea
+                rows={2}
+                className={textareaCls}
+                value={seo.description}
+                onChange={e => updateSeo({ description: e.target.value })}
+                placeholder="시너지에이치엠(Synergy HM) 공식 제품 쇼핑몰입니다..."
+              />
+            </Field>
+
+            <Field label="대표 검색 키워드 (쉼표 구분)">
+              <input
+                className={inputCls}
+                value={seo.keywords}
+                onChange={e => updateSeo({ keywords: e.target.value })}
+                placeholder="시너지에이치엠, Synergy HM, 시너지월드와이드, 프로알지..."
+              />
+            </Field>
+
+            {/* 검색 결과 미리보기 */}
+            <div className="rounded-xl border border-gray-200 bg-gray-50/80 p-4 space-y-1">
+              <div className="text-[11px] font-semibold text-gray-400">검색 결과 스니펫 미리보기</div>
+              <div className="text-xs text-emerald-700 truncate">{activeSeoOrigin || 'https://도메인주소'}</div>
+              <div className="text-base font-bold text-blue-700 leading-snug">{seo.title || DEFAULT_SEO_SETTINGS.title}</div>
+              <div className="text-xs text-gray-600 leading-relaxed line-clamp-2">{seo.description || DEFAULT_SEO_SETTINGS.description}</div>
+            </div>
+          </div>
+
+          {/* 2. 구글 서치콘솔 & 네이버 서치어드바이저 소유확인 */}
+          <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-5">
+            <div>
+              <h2 className="text-base font-bold text-gray-900">구글 서치콘솔 · 네이버 서치어드바이저 소유확인 등록</h2>
+              <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                구글 서치콘솔 또는 네이버 서치어드바이저에서 발급받은 <b>HTML 태그</b>(<code>&lt;meta name=&quot;...&quot; content=&quot;코드&quot; /&gt;</code> 전체를 붙여넣어도 자동 추출됩니다) 또는 <b>HTML 확인 파일명</b>을 입력하고 저장하세요.
+              </p>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-4">
+              {/* Google */}
+              <div className="rounded-xl border border-gray-200 p-4 space-y-3 bg-gray-50/40">
+                <div className="flex items-center justify-between">
+                  <div className="text-sm font-bold text-gray-900">Google Search Console</div>
+                  <a
+                    href="https://search.google.com/search-console"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-brand hover:underline"
+                  >
+                    바로가기 <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <Field label="HTML 메타태그 또는 content 코드 (권장)">
+                  <input
+                    className={`${inputCls} font-mono text-xs`}
+                    value={seo.googleVerification}
+                    onChange={e => updateSeo({ googleVerification: e.target.value })}
+                    onBlur={e => updateSeo({ googleVerification: extractVerificationToken(e.target.value) })}
+                    placeholder='<meta name="google-site-verification" content="..." /> 또는 코드만 입력'
+                  />
+                </Field>
+                <Field label="HTML 확인 파일명 (선택 · 파일 업로드 방식 사용 시)">
+                  <input
+                    className={`${inputCls} font-mono text-xs`}
+                    value={seo.googleHtmlFile}
+                    onChange={e => updateSeo({ googleHtmlFile: e.target.value })}
+                    onBlur={e => updateSeo({ googleHtmlFile: sanitizeVerificationFilename(e.target.value, 'google') })}
+                    placeholder="예: google1234567890abcdef.html"
+                  />
+                </Field>
+                {seo.googleVerification && (
+                  <div className="text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 break-all">
+                    적용 태그: &lt;meta name=&quot;google-site-verification&quot; content=&quot;{extractVerificationToken(seo.googleVerification)}&quot; /&gt;
+                  </div>
+                )}
+              </div>
+
+              {/* Naver */}
+              <div className="rounded-xl border border-gray-200 p-4 space-y-3 bg-gray-50/40">
+                <div className="flex items-center justify-between">
+                  <div className="text-sm font-bold text-gray-900">네이버 서치어드바이저</div>
+                  <a
+                    href="https://searchadvisor.naver.com"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline"
+                  >
+                    바로가기 <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <Field label="HTML 메타태그 또는 content 코드 (권장)">
+                  <input
+                    className={`${inputCls} font-mono text-xs`}
+                    value={seo.naverVerification}
+                    onChange={e => updateSeo({ naverVerification: e.target.value })}
+                    onBlur={e => updateSeo({ naverVerification: extractVerificationToken(e.target.value) })}
+                    placeholder='<meta name="naver-site-verification" content="..." /> 또는 코드만 입력'
+                  />
+                </Field>
+                <Field label="HTML 확인 파일명 (선택 · 파일 업로드 방식 사용 시)">
+                  <input
+                    className={`${inputCls} font-mono text-xs`}
+                    value={seo.naverHtmlFile}
+                    onChange={e => updateSeo({ naverHtmlFile: e.target.value })}
+                    onBlur={e => updateSeo({ naverHtmlFile: sanitizeVerificationFilename(e.target.value, 'naver') })}
+                    placeholder="예: naver1234567890abcdef.html"
+                  />
+                </Field>
+                {seo.naverVerification && (
+                  <div className="text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 break-all">
+                    적용 태그: &lt;meta name=&quot;naver-site-verification&quot; content=&quot;{extractVerificationToken(seo.naverVerification)}&quot; /&gt;
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={saveSeoSettings}
+                disabled={busy}
+                className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50"
+              >
+                {busy ? '저장 중…' : 'SEO · 소유확인 설정 저장 및 즉시 반영'}
+              </button>
+            </div>
+          </div>
+
+          {/* 3. 자동 생성된 크롤링 URL (robots.txt / sitemap.xml / rss.xml) */}
+          <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-gray-900">검색엔진 제출용 자동 생성 주소 (준비 완료)</h3>
+              <p className="text-xs text-gray-500 mt-0.5">
+                구글 서치콘솔(사이트맵)과 네이버 서치어드바이저(사이트맵 · RSS)에 아래 주소를 그대로 제출하면 전체 상품 페이지(<code>/product/...</code>)까지 자동 수집됩니다.
+              </p>
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-3">
+              {[
+                { key: 'robots', label: 'robots.txt (크롤러 허용)', path: '/robots.txt' },
+                { key: 'sitemap', label: 'sitemap.xml (구글·네이버 제출)', path: '/sitemap.xml' },
+                { key: 'rss', label: 'rss.xml (네이버 RSS 제출)', path: '/rss.xml' },
+              ].map(item => {
+                const fullUrl = `${activeSeoOrigin}${item.path}`;
+                return (
+                  <div key={item.key} className="rounded-xl border border-gray-200 bg-gray-50 p-3.5 space-y-2">
+                    <div className="text-xs font-bold text-gray-800">{item.label}</div>
+                    <div className="text-[11px] font-mono text-gray-600 break-all">{fullUrl}</div>
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => copySeoText(item.key, fullUrl)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-gray-200 bg-white text-[11px] font-semibold text-gray-700 hover:bg-gray-100"
+                      >
+                        {copiedSeoKey === item.key ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        {copiedSeoKey === item.key ? '복사됨' : '주소 복사'}
+                      </button>
+                      <a
+                        href={item.path}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-gray-200 bg-white text-[11px] font-semibold text-brand hover:bg-brand-soft/40"
+                      >
+                        열기 <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 space-y-1.5 leading-relaxed">
+              <div className="font-bold">배포(재배포) 및 www 도메인 통합 안내</div>
+              <p>
+                <code>www.synergy-hm.com</code> 접속 시 대표 도메인(<code>https://synergy-hm.com</code>)으로 자동 <b>301 리다이렉트</b>되어 검색 점수가 분산되지 않습니다. 코드 변경 후에는 앱을 <b>Publish(재배포)</b>해야 실제 <code>synergy-hm.com</code> 서버에 최신 SEO(<code>robots.txt</code>·<code>sitemap.xml</code>·<code>rss.xml</code>)가 반영됩니다.
+              </p>
+            </div>
           </div>
         </div>
       )}

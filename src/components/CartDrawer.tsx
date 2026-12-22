@@ -17,6 +17,7 @@ import { useCatalog } from '../store/catalog';
 import { getPublicMemberEmail, useAuth } from '../lib/auth';
 import { fetchMyOrdersFirestore } from '../lib/firestoreStore';
 import { displayName } from '../productNames';
+import { resolveEffectiveMemberRule } from '../lib/pricing';
 import type { OrderRecord, OrderStatus } from '../types';
 import { ProductVisual } from './ProductVisual';
 
@@ -37,6 +38,7 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
     signOut,
     busy: authBusy,
   } = useAuth();
+  const pricingRule = resolveEffectiveMemberRule(Boolean(user) && isMember, config.pricingDisplay);
 
   const [tab, setTab] = useState<'cart' | 'orders'>('cart');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -190,7 +192,7 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
                   </div>
                   <div className="text-[11px] text-gray-500 truncate">
                     <span className={isMember ? 'font-bold text-brand-dark' : 'font-medium text-gray-600'}>
-                      {isMember ? '회원 (회원가 적용)' : '비회원 (일반가 적용)'}
+                      {pricingRule.appliedLabel}
                     </span>
                     <span className="mx-1 text-gray-300">·</span>
                     <span>{isKo ? '내 정보 · 주소 관리' : 'Profile & address'}</span>
@@ -316,9 +318,9 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
                             </>
                           ) : (
                             <span className="text-gray-500">
-                              {isMember && l.product.memberPrice && l.product.memberPrice > 0
+                              {isMember
                                 ? `회원가 ${formatKRW(l.unitPrice)}`
-                                : `일반가 ${formatKRW(l.unitPrice)}`}
+                                : formatKRW(l.unitPrice)}
                             </span>
                           )}
                         </div>
@@ -360,7 +362,7 @@ export function CartDrawer({ onOpenProfile }: CartDrawerProps) {
                   <div className="flex justify-between text-xs text-gray-500 pb-1">
                     <span>적용 가격 자격</span>
                     <span className={isMember ? 'font-bold text-brand-dark' : 'font-medium text-gray-700'}>
-                      {isMember ? '회원 · 회원가 적용' : '비회원 · 일반가 적용'}
+                      {pricingRule.appliedLabel}
                     </span>
                   </div>
                   <div className="flex justify-between text-sm text-gray-600 tabular-nums">

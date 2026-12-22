@@ -15,6 +15,7 @@ import {
   isFirebaseStorageUrl,
   isOptimizedStorageImageUrl,
 } from '../lib/firebaseStorage';
+import { requiresV8DetailPosters } from '../catalog';
 import { hasSevenDetailPosters } from '../lib/detailBanners';
 import {
   batchGenerateSevenDetailPosters,
@@ -87,8 +88,9 @@ export function DashboardPage({ onNav }: { onNav: (tab: AdminTab) => void }) {
           optimizedImagesCount: products.filter((p: CatalogItem) =>
             isOptimizedStorageImageUrl(p.imageUrl),
           ).length,
-          detailSevenCount: products.filter((p: CatalogItem) => hasSevenDetailPosters(p.gallery))
-            .length,
+          detailSevenCount: products.filter((p: CatalogItem) =>
+            hasSevenDetailPosters(p.gallery, requiresV8DetailPosters(p.id)),
+          ).length,
           allProducts: products,
           usersCount,
           recentOrders: orders.slice(0, 8),
@@ -295,8 +297,8 @@ export function DashboardPage({ onNav }: { onNav: (tab: AdminTab) => void }) {
                 {data.products}개 완료)
               </div>
               <p className="text-xs text-gray-500">
-                모든 제품의 상세페이지를 7장씩 고해상도 이미지 파일(.webp)로 제작하여 Firebase
-                Storage와 Firestore에 영구 저장합니다.
+                웹 조사로 보강된 제품 상세정보를 Firestore에 반영하고, 7장 미만 제품의 상세페이지를
+                7장씩 고해상도 이미지(.webp)로 제작하여 Firebase Storage에 영구 저장합니다.
               </p>
             </div>
             <button

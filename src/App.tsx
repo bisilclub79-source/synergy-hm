@@ -17,6 +17,12 @@ import { OrderLookup } from './components/OrderLookup';
 import { AuthModal } from './components/AuthModal';
 import { FirebaseSyncPanel } from './components/FirebaseSyncPanel';
 import { StoreFooter } from './components/StoreFooter';
+import {
+  GUIDE_PATH_MAP,
+  parseGuideSectionFromPath,
+  StoreGuidePage,
+  type GuideSectionId,
+} from './components/StoreGuidePage';
 import { categories } from './data';
 import { Product, ConcernTag } from './types';
 import { useI18n } from './i18n';
@@ -25,6 +31,15 @@ import { useCatalog } from './store/catalog';
 import { CONCERN_ORDER } from './catalog';
 import { useAuth } from './lib/auth';
 import { handlePaymentRedirect, PaymentResult } from './lib/payment';
+import { applyDocumentSeo } from './lib/seo';
+
+function parseProductIdFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const pathMatch = window.location.pathname.match(/^\/product\/([^/?#]+)/);
+  if (pathMatch) return decodeURIComponent(pathMatch[1]);
+  const q = new URLSearchParams(window.location.search).get('product');
+  return q ? q.trim() : null;
+}
 
 export default function App() {
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -35,8 +50,41 @@ export default function App() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [redirectResult, setRedirectResult] = useState<PaymentResult | null>(null);
+  const [guideSection, setGuideSection] = useState<GuideSectionId | null>(() =>
+    parseGuideSectionFromPath(window.location.pathname),
+  );
+  const [pendingProductId, setPendingProductId] = useState<string | null>(() =>
+    parseProductIdFromLocation(),
+  );
   const redirectHandledRef = useRef(false);
   const catalogSectionRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onPop = () => {
+      setGuideSection(parseGuideSectionFromPath(window.location.pathname));
+      const pid = parseProductIdFromLocation();
+      setPendingProductId(pid);
+      if (!pid) setActiveProduct(null);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const openGuidePage = (section: GuideSectionId) => {
+    const nextPath = GUIDE_PATH_MAP[section];
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ guide: section }, '', nextPath);
+    }
+    setGuideSection(section);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  const closeGuidePage = () => {
+    if (window.location.pathname.startsWith('/guide/')) {
+      window.history.pushState({}, '', '/');
+    }
+    setGuideSection(null);
+  };
   const { t } = useI18n();
   const cart = useCart();
   const { authReady, user } = useAuth();
@@ -105,15 +153,32 @@ export default function App() {
     setPoppedKey(prev => ({ id: keyId, tick: (prev?.tick ?? 0) + 1 }));
   };
 
+  useEffect(() => {
+    if (!pendingProductId || products.length === 0) return;
+    const found = products.find(p => p.id === pendingProductId);
+    if (found) {
+      setActiveProduct(found);
+      setGuideSection(null);
+    }
+    setPendingProductId(null);
+  }, [pendingProductId, products]);
+
   const navigate = (cat: string | null) => {
     setSelectedCategory(cat);
     setActiveProduct(null);
     setConcern(null);
+    if (window.location.pathname.startsWith('/product/') || window.location.pathname.startsWith('/guide/')) {
+      window.history.pushState({}, '', '/');
+    }
   };
 
   const handleOpenProduct = (product: Product | null) => {
     setActiveProduct(product);
     setConcern(null);
+    const nextPath = product ? `/product/${encodeURIComponent(product.id)}` : '/';
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState(product ? { productId: product.id } : {}, '', nextPath);
+    }
   };
 
   const scrollToCatalog = () => {
@@ -121,6 +186,64 @@ export default function App() {
   };
 
   const shop = config.shop;
+  const activeProductId = activeProduct?.id ?? '';
+  const activeProductName = activeProduct?.name ?? '';
+  const activeProductInfo = activeProductId ? infoMap[activeProductId] ?? null : null;
+  const activeCategoryLabel = selectedCategory
+    ? t.categoryNames[selectedCategory as keyof typeof t.categoryNames] || selectedCategory
+    : null;
+  const activeGuideTitle =
+    guideSection === 'shipping'
+      ? '배송·물류·교환·환불 안내'
+      : guideSection === 'legal'
+        ? '제품·거래 법적 고지'
+        : null;
+
+  useEffect(() => {
+    const pathname = guideSection
+      ? GUIDE_PATH_MAP[guideSection]
+      : activeProductId
+        ? `/product/${encodeURIComponent(activeProductId)}`
+        : '/';
+    applyDocumentSeo({
+      seo: config.seo,
+      shop,
+      pathname,
+      product: activeProduct,
+      productInfo: activeProductInfo,
+      categoryLabel: activeCategoryLabel,
+      guideTitle: activeGuideTitle,
+    });
+  }, [
+    config.seo?.siteUrl,
+    config.seo?.title,
+    config.seo?.description,
+    config.seo?.keywords,
+    config.seo?.ogImage,
+    config.seo?.googleVerification,
+    config.seo?.naverVerification,
+    shop.companyName,
+    shop.csPhone,
+    shop.csEmail,
+    shop.address,
+    guideSection,
+    activeProductId,
+    activeProductName,
+    activeCategoryLabel,
+    activeGuideTitle,
+  ]);
+
+  if (guideSection) {
+    return (
+      <StoreGuidePage
+        section={guideSection}
+        shop={shop}
+        shipping={config.shipping}
+        onSelectSection={openGuidePage}
+        onBack={closeGuidePage}
+      />
+    );
+  }
 
   return (
     <div className="h-screen bg-white text-gray-900 font-sans flex flex-col overflow-hidden">
@@ -283,7 +406,12 @@ export default function App() {
                 )}
               </div>
 
-              <StoreFooter shop={shop} shipping={config.shipping} footerNote={t.app.footer} />
+              <StoreFooter
+                shop={shop}
+                shipping={config.shipping}
+                footerNote={t.app.footer}
+                onOpenGuide={openGuidePage}
+              />
             </div>
           )}
         </section>

@@ -20,12 +20,12 @@ interface ProductCardProps {
 export function ProductCard({ product, products, onClick, onAdded, priority = false }: ProductCardProps) {
   const { t, lang } = useI18n();
   const cart = useCart();
-  const { isMember } = useAuth();
+  const { user, isMember } = useAuth();
   const { getInfo, config } = useCatalog();
   const info = getInfo(product.id);
   const purchasable = isPurchasable(product);
   const soldOut = product.status === 'soldout';
-  const priceInfo = getVisiblePrices(product, isMember, config.pricingDisplay);
+  const priceInfo = getVisiblePrices(product, isMember, config.pricingDisplay, Boolean(user));
 
   return (
     <div
@@ -64,28 +64,27 @@ export function ProductCard({ product, products, onClick, onAdded, priority = fa
               isMember ? (
                 <div className="flex flex-col leading-tight">
                   <span className="text-[10px] sm:text-xs text-gray-400 line-through">
-                    일반가 {formatKRW(priceInfo.retailPrice)}
+                    {formatKRW(priceInfo.retailPrice)}
                   </span>
                   <span className="text-[12.5px] sm:text-base font-extrabold text-brand-dark flex items-center gap-1 flex-wrap">
-                    <span className="text-[9.5px] sm:text-[11px] font-bold">회원가</span>
+                    <span className="text-[9.5px] sm:text-[11px] font-bold">{priceInfo.priceLabel}</span>
                     <span>{formatKRW(priceInfo.memberPrice)}</span>
                   </span>
                 </div>
               ) : (
                 <div className="flex flex-col leading-tight">
                   <span className="text-[12px] sm:text-[15px] font-bold text-gray-900">
-                    <span className="text-[9.5px] sm:text-[11px] font-medium text-gray-500 mr-1">일반가</span>
                     {formatKRW(priceInfo.retailPrice)}
                   </span>
                   <span className="text-[10.5px] sm:text-xs font-bold text-brand-dark">
-                    <span className="mr-1">회원가</span>
+                    <span className="mr-1">{priceInfo.priceLabel}</span>
                     {formatKRW(priceInfo.memberPrice)}
                   </span>
                 </div>
               )
             ) : priceInfo.showMember ? (
               <div className="flex flex-col leading-tight">
-                <span className="text-[9.5px] sm:text-[10.5px] font-bold text-brand-dark">회원가</span>
+                <span className="text-[9.5px] sm:text-[10.5px] font-bold text-brand-dark">{priceInfo.priceLabel}</span>
                 <span className="text-[12.5px] sm:text-base font-extrabold text-brand-dark">
                   {formatKRW(priceInfo.memberPrice)}
                 </span>

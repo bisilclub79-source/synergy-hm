@@ -159,6 +159,7 @@ export function answerQuestion(question: string, ctx: {
   lang: Lang;
   concernLabels: Record<ConcernTag, string>;
   isMember?: boolean;
+  isLoggedIn?: boolean;
 }): AssistantReply {
   const L = T[ctx.lang];
   const q = question.trim();
@@ -221,14 +222,14 @@ export function answerQuestion(question: string, ctx: {
       if (p.status === 'soldout') {
         sections.push(L.soldOut(p.name));
       } else if (p.price > 0) {
-        const pi = getVisiblePrices(p, Boolean(ctx.isMember), ctx.config.pricingDisplay);
+        const pi = getVisiblePrices(p, Boolean(ctx.isMember), ctx.config.pricingDisplay, Boolean(ctx.isLoggedIn));
         if (ctx.lang === 'ko' && pi.showRetail && pi.showMember) {
           sections.push(
-            `${p.name}의 일반가는 ${won(pi.retailPrice)}, 회원가는 ${won(pi.memberPrice)}입니다.${p.spec ? ` (규격: ${p.spec})` : ''}`,
+            `${p.name}의 가격은 ${won(pi.retailPrice)}, ${pi.priceLabel}는 ${won(pi.memberPrice)}입니다.${p.spec ? ` (규격: ${p.spec})` : ''}`,
           );
         } else if (ctx.lang === 'ko' && pi.showMember) {
           sections.push(
-            `${p.name}의 회원가는 ${won(pi.memberPrice)}입니다.${p.spec ? ` (규격: ${p.spec})` : ''}`,
+            `${p.name}의 ${pi.priceLabel}는 ${won(pi.memberPrice)}입니다.${p.spec ? ` (규격: ${p.spec})` : ''}`,
           );
         } else {
           sections.push(L.price(p.name, won(pi.activePrice), p.spec));

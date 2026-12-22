@@ -17,6 +17,7 @@ import { formatKRW } from '../i18n';
 import { getPublicMemberEmail, KOREAN_PROVIDER_LABEL, useAuth } from '../lib/auth';
 import { useCatalog } from '../store/catalog';
 import { fetchMyOrdersFirestore } from '../lib/firestoreStore';
+import { resolveEffectiveMemberRule } from '../lib/pricing';
 import type { OrderRecord, OrderStatus } from '../types';
 
 interface OrderLookupProps {
@@ -89,7 +90,8 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
     updateProfile,
     busy: authBusy,
   } = useAuth();
-  const { fullSettings } = useCatalog();
+  const { fullSettings, config } = useCatalog();
+  const pricingRule = resolveEffectiveMemberRule(Boolean(user) && isMember, config.pricingDisplay);
 
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [editing, setEditing] = useState(false);
@@ -303,7 +305,7 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
                   <span>고객 가격 자격</span>
                 </div>
                 <div className={`text-base font-extrabold ${isMember ? 'text-brand-dark' : 'text-gray-900'}`}>
-                  {isMember ? '회원 (회원가 적용)' : '비회원 (일반가 적용)'}
+                  {pricingRule.appliedLabel}
                 </div>
                 <p className="text-[11px] text-gray-500">
                   관리자 고객관리에서 지정하는 가격 자격이며 정기구독(오토십) 유무와는 별개입니다.

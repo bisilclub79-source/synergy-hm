@@ -8,6 +8,7 @@ import { displayName } from '../productNames';
 import { ProductVisual } from './ProductVisual';
 import { QuickAuthIconRows } from './AuthModal';
 import { PAY_METHODS, PayMethod, PaymentConfig, PaymentResult, getPaymentConfig, processPayment } from '../lib/payment';
+import { resolveEffectiveMemberRule } from '../lib/pricing';
 
 interface CheckoutProps {
   /** 리다이렉트 결제 복귀 등 외부에서 전달된 결과 */
@@ -83,9 +84,10 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   const [result, setResult] = useState<PaymentResult | null>(null);
 
   const open = !!cart.checkoutLines;
+  const pricingRule = resolveEffectiveMemberRule(Boolean(user) && isMember, shopConfig.pricingDisplay);
   const resolved = useMemo(
-    () => resolveLines(cart.checkoutLines ?? [], products, isMember),
-    [cart.checkoutLines, products, isMember],
+    () => resolveLines(cart.checkoutLines ?? [], products, Boolean(user) && isMember, shopConfig.pricingDisplay),
+    [cart.checkoutLines, products, user, isMember, shopConfig.pricingDisplay],
   );
   const sum = summarize(resolved, shopConfig.shipping, form.zip);
 
@@ -259,7 +261,7 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
                     {getPublicMemberEmail(user, profile) ? ` · ${getPublicMemberEmail(user, profile)}` : ''}
                   </span>
                   <span className={`font-bold shrink-0 ${isMember ? 'text-brand-dark' : 'text-gray-700'}`}>
-                    {isMember ? '회원 자격 · 회원가 적용' : '비회원 · 일반가 적용'}
+                    {pricingRule.appliedLabel}
                   </span>
                 </div>
               )}
@@ -360,7 +362,7 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
                 <div className="flex justify-between text-xs text-gray-500">
                   <span>적용 가격 자격</span>
                   <span className={isMember ? 'font-bold text-brand-dark' : 'font-medium text-gray-700'}>
-                    {isMember ? '회원 (회원가 적용)' : '비회원 (일반가 적용)'}
+                    {pricingRule.appliedLabel}
                   </span>
                 </div>
                 <div className="flex justify-between text-gray-600"><span>{t.cart.subtotal}</span><span>{formatKRW(sum.subtotal)}</span></div>

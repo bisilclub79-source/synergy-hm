@@ -1,5 +1,5 @@
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { CONCERN_LABEL, LEGAL_LABEL } from '../catalog';
+import { CONCERN_LABEL, LEGAL_LABEL, mergeWithMasterInfo, requiresV8DetailPosters } from '../catalog';
 import type { CatalogItem, Category } from '../types';
 import {
   getDetailTheme,
@@ -9,6 +9,7 @@ import {
 } from './detailBanners';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { deleteStorageImage, isFirebaseStorageUrl, uploadProductImage } from './firebaseStorage';
+import { buildEnrichedMetadataPatch } from './firestoreStore';
 
 const LOGICAL_W = 860;
 const SCALE = 1.8; // 1548px wide high-DPI output (crisp on retina, compact WebP per slice)
@@ -521,7 +522,7 @@ export async function generateDetailPosterBlobs(
     });
 
     slices.push({
-      filename: 'detail-v7-01-hero.webp',
+      filename: 'detail-v8-01-hero.webp',
       label: '01 · 브랜드 인트로 · 대표 히어로',
       blob: await canvasToBlob(canvas),
     });
@@ -616,7 +617,7 @@ export async function generateDetailPosterBlobs(
     }
 
     slices.push({
-      filename: 'detail-v7-02-target.webp',
+      filename: 'detail-v8-02-target.webp',
       label: '02 · 라이프스타일 공감 · 추천 대상',
       blob: await canvasToBlob(canvas),
     });
@@ -687,7 +688,7 @@ export async function generateDetailPosterBlobs(
     });
 
     slices.push({
-      filename: 'detail-v7-03-points.webp',
+      filename: 'detail-v8-03-points.webp',
       label: '03 · 핵심 체크 포인트 설계',
       blob: await canvasToBlob(canvas),
     });
@@ -787,7 +788,7 @@ export async function generateDetailPosterBlobs(
     });
 
     slices.push({
-      filename: 'detail-v7-04-ingredients.webp',
+      filename: 'detail-v8-04-ingredients.webp',
       label: '04 · 보태니컬 원료 과학 · 핵심 배합',
       blob: await canvasToBlob(canvas),
     });
@@ -935,7 +936,7 @@ export async function generateDetailPosterBlobs(
     }
 
     slices.push({
-      filename: 'detail-v7-05-nutrition.webp',
+      filename: 'detail-v8-05-nutrition.webp',
       label: '05 · 영양성분 · 상세 스펙 시트',
       blob: await canvasToBlob(canvas),
     });
@@ -1022,7 +1023,7 @@ export async function generateDetailPosterBlobs(
     });
 
     slices.push({
-      filename: 'detail-v7-06-routine.webp',
+      filename: 'detail-v8-06-routine.webp',
       label: '06 · 데일리 루틴 · 보관 가이드',
       blob: await canvasToBlob(canvas),
     });
@@ -1143,7 +1144,7 @@ export async function generateDetailPosterBlobs(
     ctx.fillText(legalNotice, LOGICAL_W / 2, cy + 20);
 
     slices.push({
-      filename: 'detail-v7-07-quality.webp',
+      filename: 'detail-v8-07-quality.webp',
       label: '07 · 50년 품질 보증 · 주의사항',
       blob: await canvasToBlob(canvas),
     });
@@ -1188,15 +1189,20 @@ export async function generateAndUploadDetailPosters(
   item: CatalogItem,
   onStep?: (message: string) => void,
 ): Promise<string[]> {
-  const { nextGallery, oldAutoUrls } = await renderAndUploadSevenPostersToStorage(item, onStep);
+  const enrichedItem = mergeWithMasterInfo(item);
+  const { nextGallery, oldAutoUrls } = await renderAndUploadSevenPostersToStorage(
+    enrichedItem,
+    onStep,
+  );
 
   try {
-    await updateDoc(doc(db, 'products', item.id), {
+    await updateDoc(doc(db, 'products', enrichedItem.id), {
+      ...buildEnrichedMetadataPatch(enrichedItem),
       gallery: nextGallery,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `products/${item.id}`);
+    handleFirestoreError(err, OperationType.UPDATE, `products/${enrichedItem.id}`);
   }
 
   if (oldAutoUrls.length > 0) {
@@ -1207,7 +1213,7 @@ export async function generateAndUploadDetailPosters(
     );
   }
 
-  onStep?.('상세페이지 이미지 7장 생성 및 Firebase 저장 완료!');
+  onStep?.('웹 조사 상세 정보 반영 및 상세페이지 이미지 7장 Firebase 저장 완료!');
   return nextGallery;
 }
 
@@ -1246,7 +1252,7 @@ export async function batchGenerateSevenDetailPosters(
       currentName: `${it.name} (7장 제작 · Storage 저장 중)`,
     });
 
-    if (!force && hasSevenDetailPosters(it.gallery)) {
+    if (!force && hasSevenDetailPosters(it.gallery, requiresV8DetailPosters(it.id))) {
       skipped++;
       continue;
     }

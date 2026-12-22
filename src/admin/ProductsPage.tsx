@@ -3,13 +3,15 @@ import { CloudUpload, Database, Download, HardDrive, Image as ImageIcon, ImagePl
 import { won } from './api';
 import {
   CATEGORIES, LEGAL_TYPES,
-  type CatalogItem, type Category, type ConcernTag, type LegalType, type ProductStatus,
+  type CatalogItem, type Category, type ConcernTag, type ExposedMemberPriceType,
+  type LegalType, type PricingDisplaySettings, type ProductStatus,
 } from '../types';
-import { CONCERN_LABEL, CONCERN_ORDER, LEGAL_COLOR, LEGAL_LABEL } from '../catalog';
+import { CONCERN_LABEL, CONCERN_ORDER, LEGAL_COLOR, LEGAL_LABEL, requiresV8DetailPosters } from '../catalog';
 import {
   applyOfficialMemberPricesAdmin,
   deleteProductFirestore,
   fetchAllProductsAdmin,
+  fetchShopSettings,
   migrateProductImagesToStorage,
   optimizeExistingProductImages,
   saveProductFirestore,
@@ -18,6 +20,13 @@ import {
   updateProductPricesBatchAdmin,
   type StorageMigrationProgress,
 } from '../lib/firestoreStore';
+import {
+  calculateDiscountedPrice,
+  clampDiscountRate,
+  DEFAULT_PRICING_DISPLAY,
+  getCommonMemberPolicy,
+  resolveExposedMemberPrice,
+} from '../lib/pricing';
 import { OFFICIAL_MEMBER_PRICES } from '../data';
 import {
   formatBytes,
@@ -25,7 +34,7 @@ import {
   isOptimizedStorageImageUrl,
   uploadProductImage,
 } from '../lib/firebaseStorage';
-import { hasSevenDetailPosters, isAutoDetailPosterUrl } from '../lib/detailBanners';
+import { getDetailPosterCount, hasSevenDetailPosters, isAutoDetailPosterUrl } from '../lib/detailBanners';
 import {
   batchGenerateSevenDetailPosters,
   generateAndUploadDetailPosters,
@@ -61,6 +70,9 @@ const emptyItem = (nextOrder: number): CatalogItem => ({
   englishName: '',
   price: 0,
   memberPrice: 0,
+  exposedMemberPriceType: 'common',
+  exposedMemberPrice: 0,
+  exposedMemberDiscountRate: 0,
   category: 'Core Nutrition',
   legalType: 'health',
   status: 'active',
@@ -98,21 +110,54 @@ export function ProductsPage() {
   const [notice, setNotice] = useState('');
   const [q, setQ] = useState('');
   const [cat, setCat] = useState<string>('ALL');
-  const [filter, setFilter] = useState<'all' | 'noPrice' | 'noMemberPrice' | 'unverified' | 'hidden' | 'externalImg'>('all');
+  const [filter, setFilter] = useState<'all' | 'underSevenDetail' | 'noPrice' | 'noMemberPrice' | 'unverified' | 'hidden' | 'externalImg'>('all');
   const [editing, setEditing] = useState<{ item: CatalogItem; isNew: boolean } | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [migProgress, setMigProgress] = useState<StorageMigrationProgress | null>(null);
   const [quickPriceMode, setQuickPriceMode] = useState(false);
-  const [priceDrafts, setPriceDrafts] = useState<Record<string, { price: number; memberPrice: number }>>({});
+  const [pricingDisplay, setPricingDisplay] = useState<PricingDisplaySettings>(DEFAULT_PRICING_DISPLAY);
+  const [priceDrafts, setPriceDrafts] = useState<
+    Record<
+      string,
+      {
+        price: number;
+        memberPrice: number;
+        exposedMemberPriceType: ExposedMemberPriceType;
+        exposedMemberPrice: number;
+        exposedMemberDiscountRate: number;
+      }
+    >
+  >({});
 
   const load = () => {
     setLoading(true);
-    fetchAllProductsAdmin()
-      .then(list => {
+    Promise.all([
+      fetchAllProductsAdmin(),
+      fetchShopSettings().catch(() => null),
+    ])
+      .then(([list, settings]) => {
         setItems(list);
-        const drafts: Record<string, { price: number; memberPrice: number }> = {};
+        if (settings?.pricingDisplay) {
+          setPricingDisplay(settings.pricingDisplay);
+        }
+        const drafts: Record<
+          string,
+          {
+            price: number;
+            memberPrice: number;
+            exposedMemberPriceType: ExposedMemberPriceType;
+            exposedMemberPrice: number;
+            exposedMemberDiscountRate: number;
+          }
+        > = {};
         list.forEach((it) => {
-          drafts[it.id] = { price: it.price || 0, memberPrice: it.memberPrice || 0 };
+          drafts[it.id] = {
+            price: it.price || 0,
+            memberPrice: it.memberPrice || 0,
+            exposedMemberPriceType: it.exposedMemberPriceType ?? 'common',
+            exposedMemberPrice: it.exposedMemberPrice || 0,
+            exposedMemberDiscountRate: clampDiscountRate(it.exposedMemberDiscountRate ?? 0),
+          };
         });
         setPriceDrafts(drafts);
         setErr('');
@@ -130,22 +175,36 @@ export function ProductsPage() {
     [items],
   );
   const detailPosterCount = useMemo(
-    () => items.filter((i) => hasSevenDetailPosters(i.gallery)).length,
+    () => items.filter((i) => hasSevenDetailPosters(i.gallery, requiresV8DetailPosters(i.id))).length,
     [items],
   );
+  const underSevenCount = items.length - detailPosterCount;
 
   const changedPrices = useMemo(() => {
     return items
       .filter((it) => {
         const d = priceDrafts[it.id];
         if (!d) return false;
-        return (d.price || 0) !== (it.price || 0) || (d.memberPrice || 0) !== (it.memberPrice || 0);
+        const origType = it.exposedMemberPriceType ?? 'common';
+        return (
+          (d.price || 0) !== (it.price || 0) ||
+          (d.memberPrice || 0) !== (it.memberPrice || 0) ||
+          d.exposedMemberPriceType !== origType ||
+          (d.exposedMemberPrice || 0) !== (it.exposedMemberPrice || 0) ||
+          clampDiscountRate(d.exposedMemberDiscountRate) !== clampDiscountRate(it.exposedMemberDiscountRate ?? 0)
+        );
       })
-      .map((it) => ({
-        id: it.id,
-        price: priceDrafts[it.id].price || 0,
-        memberPrice: priceDrafts[it.id].memberPrice || 0,
-      }));
+      .map((it) => {
+        const d = priceDrafts[it.id];
+        return {
+          id: it.id,
+          price: d.price || 0,
+          memberPrice: d.memberPrice || 0,
+          exposedMemberPriceType: d.exposedMemberPriceType,
+          exposedMemberPrice: d.exposedMemberPrice || 0,
+          exposedMemberDiscountRate: clampDiscountRate(d.exposedMemberDiscountRate),
+        };
+      });
   }, [items, priceDrafts]);
 
   const handleSaveQuickPrices = async () => {
@@ -155,7 +214,7 @@ export function ProductsPage() {
     setNotice('');
     try {
       const updatedCount = await updateProductPricesBatchAdmin(changedPrices);
-      setNotice(`${updatedCount}개 제품의 일반가 · 회원가가 Firestore에 일괄 저장되었습니다.`);
+      setNotice(`${updatedCount}개 제품의 일반가 · 이글스 가격 · 노출회원가가 Firestore에 일괄 저장되었습니다.`);
       setQuickPriceMode(false);
       load();
     } catch (e: any) {
@@ -168,17 +227,17 @@ export function ProductsPage() {
   const handleApplyOfficialMemberPrices = async () => {
     setSyncing(true);
     setErr('');
-    setNotice('공식 회원가 64건을 Firestore에 일괄 반영하는 중…');
+    setNotice('이글스 가격 64건을 Firestore에 일괄 반영하는 중…');
     try {
       const res = await applyOfficialMemberPricesAdmin();
       setNotice(
         res.updated > 0
-          ? `공식 회원가 ${res.updated}건(총 ${res.totalMatched}건 확인)이 Firestore에 반영되었습니다.`
-          : `확인된 ${res.totalMatched}개 제품의 공식 회원가가 이미 Firestore에 최신 상태로 반영되어 있습니다.`,
+          ? `이글스 가격 ${res.updated}건(총 ${res.totalMatched}건 확인)이 Firestore에 반영되었습니다.`
+          : `확인된 ${res.totalMatched}개 제품의 이글스 가격이 이미 Firestore에 최신 상태로 반영되어 있습니다.`,
       );
       load();
     } catch (e: any) {
-      setErr(e?.message || '공식 회원가 일괄 반영 중 오류가 발생했습니다.');
+      setErr(e?.message || '이글스 가격 일괄 반영 중 오류가 발생했습니다.');
       setNotice('');
     } finally {
       setSyncing(false);
@@ -189,6 +248,7 @@ export function ProductsPage() {
     const s = q.trim().toLowerCase();
     return items.filter(i => {
       if (cat !== 'ALL' && i.category !== cat) return false;
+      if (filter === 'underSevenDetail' && hasSevenDetailPosters(i.gallery, requiresV8DetailPosters(i.id))) return false;
       if (filter === 'noPrice' && i.price > 0) return false;
       if (filter === 'noMemberPrice' && (i.memberPrice ?? 0) > 0) return false;
       if (filter === 'unverified' && i.legalType !== 'unverified') return false;
@@ -270,7 +330,7 @@ export function ProductsPage() {
         { forceRegenerateAll },
       );
       setNotice(
-        `상세페이지 7장 이미지 일괄 제작 및 Firebase Storage 저장 완료! (저장 완료 ${res.migrated}개 제품 · 기존 7장 보유 ${res.skipped}개 · 실패 ${res.failed}개)`,
+        `웹 조사 제품정보 반영 및 상세페이지 7장 이미지 Firebase 저장 완료! (제작·저장 ${res.migrated}개 제품 · 기존 7장 완료 ${res.skipped}개 · 실패 ${res.failed}개)`,
       );
       load();
     } catch (e: any) {
@@ -317,6 +377,7 @@ export function ProductsPage() {
         initial={editing.item}
         isNew={editing.isNew}
         allProducts={items}
+        pricingDisplay={pricingDisplay}
         onCancel={() => setEditing(null)}
         onSaved={(name, created) => {
           setEditing(null);
@@ -350,7 +411,7 @@ export function ProductsPage() {
             className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-brand/40 bg-brand-soft text-brand-dark text-xs font-bold hover:bg-brand/15 disabled:opacity-50"
           >
             <Database className="w-3.5 h-3.5" />
-            공식 회원가 {Object.keys(OFFICIAL_MEMBER_PRICES).length}건 Firestore 반영
+            이글스 가격 {Object.keys(OFFICIAL_MEMBER_PRICES).length}건 Firestore 반영
           </button>
           <button
             onClick={handleSeedFirestore}
@@ -433,8 +494,9 @@ export function ProductsPage() {
         <div className="flex flex-wrap gap-1.5 text-xs font-semibold items-center">
           {([
             ['all', '전체'],
+            ['underSevenDetail', `상세 7장 미완료 (${underSevenCount})`],
             ['noPrice', '일반가 미확인'],
-            ['noMemberPrice', '회원가 미설정'],
+            ['noMemberPrice', '이글스 가격 미설정'],
             ['unverified', '라벨 확인 필요'],
             ['externalImg', 'Storage 미이전 이미지'],
             ['hidden', '숨김'],
@@ -456,7 +518,7 @@ export function ProductsPage() {
                 : 'bg-brand-soft/60 text-brand-dark border-brand/30 hover:bg-brand-soft'
             }`}
           >
-            {quickPriceMode ? '일반가·회원가 빠른 편집 종료' : '일반가·회원가 빠른 편집'}
+            {quickPriceMode ? '가격 빠른 편집 종료' : '가격 빠른 편집 (일반가·이글스·노출회원가)'}
           </button>
           {quickPriceMode && changedPrices.length > 0 && (
             <button
@@ -495,7 +557,8 @@ export function ProductsPage() {
                   <th className="text-left px-3 py-3 font-semibold">법적 분류</th>
                   <th className="text-center px-3 py-3 font-semibold">이미지 저장소</th>
                   <th className="text-right px-3 py-3 font-semibold">일반가</th>
-                  <th className="text-right px-3 py-3 font-semibold">회원가</th>
+                  <th className="text-right px-3 py-3 font-semibold">이글스 가격</th>
+                  <th className="text-right px-3 py-3 font-semibold">노출회원가</th>
                   <th className="text-center px-3 py-3 font-semibold">상태</th>
                   <th className="text-right px-4 py-3 font-semibold">관리</th>
                 </tr>
@@ -503,7 +566,17 @@ export function ProductsPage() {
               <tbody className="divide-y divide-gray-100">
                 {filtered.map(item => {
                   const inStorage = isFirebaseStorageUrl(item.imageUrl);
-                  const draft = priceDrafts[item.id] ?? { price: item.price || 0, memberPrice: item.memberPrice || 0 };
+                  const draft = priceDrafts[item.id] ?? {
+                    price: item.price || 0,
+                    memberPrice: item.memberPrice || 0,
+                    exposedMemberPriceType: item.exposedMemberPriceType ?? 'common',
+                    exposedMemberPrice: item.exposedMemberPrice || 0,
+                    exposedMemberDiscountRate: clampDiscountRate(item.exposedMemberDiscountRate ?? 0),
+                  };
+                  const resolvedExposed = resolveExposedMemberPrice(
+                    quickPriceMode ? draft : item,
+                    pricingDisplay,
+                  );
                   return (
                     <tr key={item.id} className="hover:bg-gray-50">
                       <td className="hidden xl:table-cell px-4 py-3 text-xs text-gray-400 font-mono">{item.sortOrder}</td>
@@ -527,19 +600,33 @@ export function ProductsPage() {
                         </span>
                       </td>
                       <td className="px-3 py-3 text-center whitespace-nowrap">
-                        {inStorage ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <HardDrive className="w-3 h-3" /> Storage{hasSevenDetailPosters(item.gallery) ? ' · 상세 7장' : ''}
-                          </span>
-                        ) : item.imageUrl ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full bg-gray-100 text-gray-500 border border-gray-200">
-                            <ImageIcon className="w-3 h-3" /> 외부 URL{hasSevenDetailPosters(item.gallery) ? ' · 상세 7장' : ''}
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-gray-400">
-                            {hasSevenDetailPosters(item.gallery) ? '상세 7장 보관' : '-'}
-                          </span>
-                        )}
+                        {(() => {
+                          const needsV8 = requiresV8DetailPosters(item.id);
+                          const detailCnt = getDetailPosterCount(item.gallery, needsV8);
+                          const hasSeven = detailCnt >= 7;
+                          return (
+                            <div className="inline-flex flex-col items-center gap-1">
+                              {inStorage ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  <HardDrive className="w-3 h-3" /> Storage
+                                </span>
+                              ) : item.imageUrl ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full bg-gray-100 text-gray-500 border border-gray-200">
+                                  <ImageIcon className="w-3 h-3" /> 외부 URL
+                                </span>
+                              ) : null}
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-full border ${
+                                  hasSeven
+                                    ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                                }`}
+                              >
+                                {hasSeven ? `상세 ${detailCnt}장` : `상세 ${detailCnt}/7장`}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-3 py-3 text-right font-semibold whitespace-nowrap tabular-nums">
                         {quickPriceMode ? (
@@ -552,7 +639,7 @@ export function ProductsPage() {
                               }))
                             }
                             placeholder="0"
-                            className="w-28 h-8 px-2 text-right rounded border border-gray-300 text-xs font-semibold bg-white outline-none focus:border-brand"
+                            className="w-24 h-8 px-2 text-right rounded border border-gray-300 text-xs font-semibold bg-white outline-none focus:border-brand"
                           />
                         ) : item.price > 0 ? (
                           won(item.price)
@@ -571,12 +658,136 @@ export function ProductsPage() {
                               }))
                             }
                             placeholder="0"
-                            className="w-28 h-8 px-2 text-right rounded border border-brand/40 text-xs font-semibold text-brand-dark bg-white outline-none focus:border-brand"
+                            className="w-24 h-8 px-2 text-right rounded border border-brand/40 text-xs font-semibold text-brand-dark bg-white outline-none focus:border-brand"
                           />
                         ) : (item.memberPrice ?? 0) > 0 ? (
                           <span className="text-brand-dark">{won(item.memberPrice!)}</span>
                         ) : (
                           <span className="text-gray-400 font-normal text-xs">미설정</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-right whitespace-nowrap tabular-nums">
+                        {quickPriceMode ? (
+                          <div className="inline-flex flex-col items-end gap-1.5 min-w-[165px]">
+                            <div className="inline-flex rounded-md border border-gray-200 bg-gray-100 p-0.5 text-[10.5px] font-bold">
+                              {([
+                                ['common', '공통'],
+                                ['rate', '% 할인'],
+                                ['price', '할인가격'],
+                              ] as const).map(([mode, label]) => {
+                                const active = draft.exposedMemberPriceType === mode;
+                                return (
+                                  <button
+                                    key={mode}
+                                    type="button"
+                                    onClick={() => {
+                                      const curResolved = resolveExposedMemberPrice(draft, pricingDisplay);
+                                      setPriceDrafts((prev) => ({
+                                        ...prev,
+                                        [item.id]: {
+                                          ...draft,
+                                          exposedMemberPriceType: mode,
+                                          exposedMemberDiscountRate:
+                                            mode === 'rate' && draft.exposedMemberDiscountRate === 0
+                                              ? curResolved.discountRate || 10
+                                              : draft.exposedMemberDiscountRate,
+                                          exposedMemberPrice:
+                                            mode === 'price' && draft.exposedMemberPrice === 0
+                                              ? curResolved.price || draft.memberPrice || draft.price
+                                              : draft.exposedMemberPrice,
+                                        },
+                                      }));
+                                    }}
+                                    className={`px-1.5 py-0.5 rounded transition-colors ${
+                                      active
+                                        ? 'bg-emerald-600 text-white shadow-2xs'
+                                        : 'text-gray-600 hover:text-gray-900'
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {draft.exposedMemberPriceType === 'rate' ? (
+                              <div className="flex items-center gap-1.5">
+                                <div className="inline-flex items-center gap-1 bg-white border border-emerald-400 rounded px-1.5 h-7 focus-within:border-emerald-600">
+                                  <NumericInput
+                                    value={draft.exposedMemberDiscountRate}
+                                    min={0}
+                                    max={99}
+                                    onChange={(val) =>
+                                      setPriceDrafts((prev) => ({
+                                        ...prev,
+                                        [item.id]: {
+                                          ...draft,
+                                          exposedMemberPriceType: 'rate',
+                                          exposedMemberDiscountRate: val,
+                                        },
+                                      }))
+                                    }
+                                    placeholder="0"
+                                    className="w-10 text-right text-xs font-extrabold text-emerald-700 outline-none"
+                                  />
+                                  <span className="text-[10.5px] font-bold text-gray-500">%</span>
+                                </div>
+                                <span className="text-[11px] font-bold text-emerald-700">
+                                  {resolvedExposed.price > 0 ? won(resolvedExposed.price) : '-'}
+                                </span>
+                              </div>
+                            ) : draft.exposedMemberPriceType === 'price' ? (
+                              <div className="flex items-center gap-1.5">
+                                <NumericInput
+                                  value={draft.exposedMemberPrice}
+                                  onChange={(val) =>
+                                    setPriceDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: {
+                                        ...draft,
+                                        exposedMemberPriceType: 'price',
+                                        exposedMemberPrice: val,
+                                      },
+                                    }))
+                                  }
+                                  placeholder="0"
+                                  className="w-24 h-7 px-2 text-right rounded border border-emerald-400 text-xs font-extrabold text-emerald-700 bg-white outline-none focus:border-emerald-600"
+                                />
+                                {resolvedExposed.discountRate > 0 && (
+                                  <span className="text-[10.5px] font-bold text-emerald-600">
+                                    {resolvedExposed.discountRate}%↓
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="text-[11px] font-semibold text-gray-500">
+                                {resolvedExposed.price > 0
+                                  ? `${won(resolvedExposed.price)} · ${resolvedExposed.adminSourceLabel}`
+                                  : '미설정'}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setQuickPriceMode(true)}
+                            title="클릭하여 노출회원가(% 할인율 또는 할인가격) 편집"
+                            className="text-right group cursor-pointer"
+                          >
+                            {resolvedExposed.price > 0 ? (
+                              <div className="flex flex-col items-end leading-tight">
+                                <span className="font-extrabold text-emerald-700 group-hover:underline">
+                                  {won(resolvedExposed.price)}
+                                </span>
+                                <span className="text-[10.5px] font-medium text-gray-400">
+                                  {resolvedExposed.adminSourceLabel}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-gray-400 font-normal text-xs group-hover:text-emerald-700">
+                                미설정
+                              </span>
+                            )}
+                          </button>
                         )}
                       </td>
                       <td className="px-3 py-3 text-center whitespace-nowrap">
@@ -605,11 +816,12 @@ export function ProductsPage() {
 }
 
 function ProductEditor({
-  initial, isNew, allProducts, onCancel, onSaved, onDeleted,
+  initial, isNew, allProducts, pricingDisplay, onCancel, onSaved, onDeleted,
 }: {
   initial: CatalogItem;
   isNew: boolean;
   allProducts: CatalogItem[];
+  pricingDisplay: PricingDisplaySettings;
   onCancel: () => void;
   onSaved: (name: string, created: boolean) => void;
   onDeleted: (name: string) => void;
@@ -815,12 +1027,129 @@ function ProductEditor({
             <Label
               text={
                 form.price > 0 && (form.memberPrice ?? 0) > 0 && (form.memberPrice ?? 0) < form.price
-                  ? `회원가 (원) — 일반가 대비 ${Math.round(((form.price - (form.memberPrice ?? 0)) / form.price) * 100)}% 할인`
-                  : '회원가 (원) — 0이면 회원에게도 일반가 적용'
+                  ? `이글스 가격 (원) — 일반가 대비 ${Math.round(((form.price - (form.memberPrice ?? 0)) / form.price) * 100)}% 할인`
+                  : '이글스 가격 (원) — 0이면 이글스 가격 미설정'
               }
             >
               <NumericInput className={inputCls} value={form.memberPrice ?? 0} onChange={val => patch('memberPrice', val)} placeholder="0" />
             </Label>
+            <div className="sm:col-span-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+              {(() => {
+                const expType: ExposedMemberPriceType = form.exposedMemberPriceType ?? 'common';
+                const expResolved = resolveExposedMemberPrice(form, pricingDisplay);
+                const commonPolicy = getCommonMemberPolicy(pricingDisplay);
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-emerald-800">노출회원가 설정 (쇼핑몰 '회원가' 노출 가격)</div>
+                        <p className="text-[11px] text-gray-500 mt-0.5">
+                          % 할인율 또는 할인가격(원)을 직접 입력하거나 공통회원가 정책({commonPolicy.summaryLabel})을 따를 수 있습니다.
+                        </p>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        <div className="text-[10.5px] font-semibold text-gray-500">최종 노출회원가</div>
+                        <div className="text-base font-extrabold text-emerald-700">
+                          {expResolved.price > 0 ? won(expResolved.price) : '미설정'}
+                          {expResolved.discountRate > 0 && (
+                            <span className="ml-1 text-xs font-bold text-emerald-600">
+                              ({expResolved.discountRate}%↓)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {([
+                        ['common', `공통 정책 따름 (${commonPolicy.summaryLabel})`],
+                        ['rate', '% 할인율 직접 입력'],
+                        ['price', '할인가격(원) 직접 입력'],
+                      ] as const).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            setForm((f) => ({
+                              ...f,
+                              exposedMemberPriceType: mode,
+                              exposedMemberDiscountRate:
+                                mode === 'rate' && !(f.exposedMemberDiscountRate ?? 0)
+                                  ? expResolved.discountRate || 10
+                                  : f.exposedMemberDiscountRate,
+                              exposedMemberPrice:
+                                mode === 'price' && !(f.exposedMemberPrice ?? 0)
+                                  ? expResolved.price || f.memberPrice || f.price
+                                  : f.exposedMemberPrice,
+                            }));
+                          }}
+                          className={`h-9 px-3.5 rounded-lg text-xs font-bold border transition-colors ${
+                            expType === mode
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white text-gray-700 border-gray-200 hover:border-emerald-400'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {expType === 'rate' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5 bg-white border border-emerald-300 rounded-lg px-3 h-10 focus-within:border-emerald-600">
+                          <NumericInput
+                            value={form.exposedMemberDiscountRate ?? 0}
+                            min={0}
+                            max={99}
+                            onChange={(val) => patch('exposedMemberDiscountRate', val)}
+                            placeholder="0"
+                            className="w-16 text-right text-sm font-extrabold text-gray-900 outline-none tabular-nums"
+                          />
+                          <span className="text-xs font-bold text-gray-500">% 할인</span>
+                        </div>
+                        {[5, 10, 15, 20, 25, 30].map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => patch('exposedMemberDiscountRate', r)}
+                            className={`h-8 px-2.5 rounded-lg text-xs font-bold border ${
+                              (form.exposedMemberDiscountRate ?? 0) === r
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-gray-600 border-gray-200 hover:border-emerald-400'
+                            }`}
+                          >
+                            {r}%
+                          </button>
+                        ))}
+                        {form.price > 0 && (
+                          <span className="text-xs text-gray-600 tabular-nums ml-1">
+                            → <b className="text-emerald-700">{won(calculateDiscountedPrice(form.price, form.exposedMemberDiscountRate ?? 0))}</b>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {expType === 'price' && (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="w-56">
+                          <NumericInput
+                            className={inputCls}
+                            value={form.exposedMemberPrice ?? 0}
+                            onChange={(val) => patch('exposedMemberPrice', val)}
+                            placeholder="할인가격 입력 (원)"
+                          />
+                        </div>
+                        <span className="text-xs text-gray-600 tabular-nums">
+                          {form.price > 0 && (form.exposedMemberPrice ?? 0) > 0 && (form.exposedMemberPrice ?? 0) < form.price
+                            ? `일반가 대비 ${Math.round(((form.price - (form.exposedMemberPrice ?? 0)) / form.price) * 100)}% 할인`
+                            : '원 단위로 직접 입력'}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
             <Label text="판매 상태">
               <select className={inputCls} value={form.status} onChange={e => patch('status', e.target.value as ProductStatus)}>
                 <option value="active">판매중</option>

@@ -88,12 +88,21 @@ service cloud.firestore {
         && isOptionalString(addr, 'memo', 300);
     }
 
+    function isValidPricingOverride(po) {
+      return po is map
+        && po.keys().hasAll(['mode', 'type', 'discountRate'])
+        && po.keys().hasOnly(['mode', 'type', 'discountRate'])
+        && po.mode is string && po.mode in ['common', 'special']
+        && po.type is string && po.type in ['discount_rate', 'eagles']
+        && po.discountRate is number && po.discountRate >= 0 && po.discountRate <= 99;
+    }
+
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'uid', 'memberId', 'authProvider', 'email', 'displayName',
           'photoURL', 'phone', 'membershipStatus', 'membershipNote', 'membershipUpdatedAt',
-          'shippingAddress', 'cart', 'createdAt', 'updatedAt'
+          'pricingOverride', 'shippingAddress', 'cart', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && (!('memberId' in data) || data.memberId == '' || isValidMemberId(data.memberId))
@@ -105,6 +114,7 @@ service cloud.firestore {
         && (!('membershipStatus' in data) || (data.membershipStatus is string && data.membershipStatus in ['member', 'guest']))
         && isOptionalString(data, 'membershipNote', 500)
         && isOptionalString(data, 'membershipUpdatedAt', 60)
+        && (!('pricingOverride' in data) || isValidPricingOverride(data.pricingOverride))
         && (!('shippingAddress' in data) || isValidShippingAddress(data.shippingAddress))
         && isOptionalMapList(data, 'cart', 50)
         && data.createdAt is timestamp
@@ -148,7 +158,9 @@ service cloud.firestore {
           'claims', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'name', 'englishName', 'price', 'memberPrice', 'category', 'legalType',
+          'id', 'name', 'englishName', 'price', 'memberPrice',
+          'exposedMemberPriceType', 'exposedMemberPrice', 'exposedMemberDiscountRate',
+          'category', 'legalType',
           'status', 'sortOrder', 'imageUrl', 'imageStoragePath', 'gallery',
           'badge', 'spec', 'headline', 'targets', 'ingredients', 'claims',
           'features', 'usage', 'nutrition', 'faq', 'cautions', 'components',
@@ -159,6 +171,9 @@ service cloud.firestore {
         && isOptionalString(data, 'englishName', 200)
         && data.price is number && data.price >= 0 && data.price <= 100000000
         && (!('memberPrice' in data) || (data.memberPrice is number && data.memberPrice >= 0 && data.memberPrice <= 100000000))
+        && (!('exposedMemberPriceType' in data) || (data.exposedMemberPriceType is string && data.exposedMemberPriceType in ['common', 'rate', 'price']))
+        && (!('exposedMemberPrice' in data) || (data.exposedMemberPrice is number && data.exposedMemberPrice >= 0 && data.exposedMemberPrice <= 100000000))
+        && (!('exposedMemberDiscountRate' in data) || (data.exposedMemberDiscountRate is number && data.exposedMemberDiscountRate >= 0 && data.exposedMemberDiscountRate <= 99))
         && data.category is string && data.category in [
           'Core Nutrition', 'Fitness', 'Skincare & Beauty', 'Weight Management',
           'Microbiome', 'L\'amara', 'Package', 'Accessories'
@@ -216,18 +231,38 @@ service cloud.firestore {
 
     function isValidPricingDisplay(pd) {
       return pd is map
-        && pd.keys().hasOnly(['guestView', 'memberView'])
+        && pd.keys().hasOnly(['guestView', 'memberView', 'memberPricingType', 'memberDiscountRate'])
         && (!('guestView' in pd) || (pd.guestView is string && pd.guestView in ['retail_only', 'both']))
-        && (!('memberView' in pd) || (pd.memberView is string && pd.memberView in ['member_only', 'both']));
+        && (!('memberView' in pd) || (pd.memberView is string && pd.memberView in ['member_only', 'both']))
+        && (!('memberPricingType' in pd) || (pd.memberPricingType is string && pd.memberPricingType in ['discount_rate', 'eagles']))
+        && (!('memberDiscountRate' in pd) || (pd.memberDiscountRate is number && pd.memberDiscountRate >= 0 && pd.memberDiscountRate <= 99));
+    }
+
+    function isValidSeoSettings(seo) {
+      return seo is map
+        && seo.keys().hasOnly([
+          'siteUrl', 'title', 'description', 'keywords', 'ogImage',
+          'googleVerification', 'naverVerification', 'googleHtmlFile', 'naverHtmlFile'
+        ])
+        && isOptionalString(seo, 'siteUrl', 300)
+        && isOptionalString(seo, 'title', 120)
+        && isOptionalString(seo, 'description', 320)
+        && isOptionalString(seo, 'keywords', 500)
+        && isOptionalString(seo, 'ogImage', 1000)
+        && isOptionalString(seo, 'googleVerification', 200)
+        && isOptionalString(seo, 'naverVerification', 200)
+        && isOptionalString(seo, 'googleHtmlFile', 120)
+        && isOptionalString(seo, 'naverHtmlFile', 120);
     }
 
     function isValidShopSetting(data) {
       return data.keys().hasAll(['shop', 'shipping', 'assistant', 'paymentMode', 'updatedAt'])
-        && data.keys().hasOnly(['shop', 'shipping', 'assistant', 'pricingDisplay', 'paymentMode', 'portonePublic', 'updatedAt'])
+        && data.keys().hasOnly(['shop', 'shipping', 'assistant', 'pricingDisplay', 'seo', 'paymentMode', 'portonePublic', 'updatedAt'])
         && data.shop is map
         && data.shipping is map
         && data.assistant is map
         && (!('pricingDisplay' in data) || isValidPricingDisplay(data.pricingDisplay))
+        && (!('seo' in data) || isValidSeoSettings(data.seo))
         && data.paymentMode is string && data.paymentMode in ['portone', 'mock']
         && (!('portonePublic' in data) || isValidPortOnePublic(data.portonePublic))
         && data.updatedAt is timestamp;
@@ -321,6 +356,7 @@ service cloud.firestore {
             (!('membershipStatus' in incoming()) || incoming().membershipStatus == 'guest')
             && !('membershipNote' in incoming())
             && !('membershipUpdatedAt' in incoming())
+            && !('pricingOverride' in incoming())
           )
         );
       allow update: if isAuthenticatedMember()
@@ -377,7 +413,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'englishName', 'price', 'memberPrice', 'category', 'legalType', 'status',
+          'name', 'englishName', 'price', 'memberPrice',
+          'exposedMemberPriceType', 'exposedMemberPrice', 'exposedMemberDiscountRate',
+          'category', 'legalType', 'status',
           'sortOrder', 'imageUrl', 'imageStoragePath', 'gallery', 'badge',
           'spec', 'headline', 'targets', 'ingredients', 'claims', 'features',
           'usage', 'nutrition', 'faq', 'cautions', 'components', 'crossSell',
@@ -416,7 +454,7 @@ service cloud.firestore {
       allow update: if isValidId(settingId)
         && isValidShopSetting(incoming())
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['shop', 'shipping', 'assistant', 'pricingDisplay', 'paymentMode', 'portonePublic', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['shop', 'shipping', 'assistant', 'pricingDisplay', 'seo', 'paymentMode', 'portonePublic', 'updatedAt'])
         && isAdmin();
       allow delete: if isValidId(settingId) && isAdmin();
     }

@@ -1,4 +1,5 @@
-import { ProductInfo, LegalType, ConcernTag, Category } from './types';
+import { CatalogItem, ProductInfo, LegalType, ConcernTag, Category } from './types';
+import { enrichedProductInfo } from './catalogEnriched';
 
 /**
  * 시너지월드와이드 전제품 마스터 데이터 (상세페이지용)
@@ -72,7 +73,7 @@ export const getDefaultCautions = (legalType: LegalType): string[] => {
   }
 };
 
-export const productInfo: Record<string, ProductInfo> = {
+const baseProductInfo: Record<string, ProductInfo> = {
   // ─────────────────────────────────────────────
   // 3-1. 건강기능식품 및 기능성 영양제 (23종)
   // ─────────────────────────────────────────────
@@ -1067,6 +1068,126 @@ export const productInfo: Record<string, ProductInfo> = {
     concerns: ['antioxidant'],
   },
 };
+
+export const productInfo: Record<string, ProductInfo> = {
+  ...baseProductInfo,
+  ...enrichedProductInfo,
+};
+
+/** 웹 리서치로 상세 정보가 보강된 품목 여부 (기존 구버전 v7 포스터 재제작 판별용) */
+export const requiresV8DetailPosters = (id?: string): boolean =>
+  Boolean(id && id in enrichedProductInfo);
+
+/**
+ * Firestore에서 불러온 제품 문서 중 미검증(unverified) 또는 미기입/임시 문구만
+ * 웹 리서치 기반 마스터 정보로 비파괴 보강합니다.
+ * 가격(일반가·이글스·노출회원가), 이미지, 갤러리, 상태, 정렬순서는 절대 덮어쓰지 않습니다.
+ */
+export function mergeWithMasterInfo(item: CatalogItem): CatalogItem {
+  const master = productInfo[item.id];
+  if (!master) return item;
+
+  const isUnverified = item.legalType === 'unverified';
+  const hasPlaceholderHeadline =
+    !item.headline ||
+    item.headline.includes('마스터 가이드 미수록') ||
+    item.headline.includes('라벨 확인 후') ||
+    item.headline.includes('판매보조용품입니다') ||
+    item.headline === '복합영양소 보충용 건강기능식품.' ||
+    item.headline.includes('장기 영양 관리 패키지(뉴트리션 패키지)에 포함된 보충제') ||
+    item.headline.includes('라인업을 확장하는 신규 세럼');
+
+  const hasPlaceholderTargets =
+    !item.targets?.length ||
+    item.targets.some(
+      (t) =>
+        t.includes('공식 팩트시트 확인') ||
+        t.includes('공식 자료 확인') ||
+        t === '시너지 제품을 이용 중인 고객',
+    );
+
+  const hasPlaceholderIngredients =
+    ((!item.ingredients || item.ingredients.length === 0) && (master.ingredients?.length ?? 0) > 0) ||
+    (item.ingredients ?? []).some(
+      (i) =>
+        i.name.includes('전성분·함량') ||
+        i.name.includes('세부 성분') ||
+        i.name.includes('세부 전성분') ||
+        (i.note ?? '').includes('공개 자료 미비') ||
+        (i.note ?? '').includes('본사 공식 라벨·제품 가이드북 확인 필요'),
+    );
+
+  const hasPlaceholderClaims =
+    !item.claims?.length ||
+    item.claims.some(
+      (c) =>
+        c.includes('기능성 문구 미노출') ||
+        c === '시너지 제품 이용 편의를 위한 보조용품' ||
+        c.includes('세부 기능성 문구 라벨 확인') ||
+        c.includes('세부 문구 라벨 확인') ||
+        c === '라마라 2026년 신규 세럼',
+    );
+
+  const hasPlaceholderUsage =
+    !item.usage ||
+    item.usage.includes('실물 제품의 섭취 방법을 확인하십시오') ||
+    item.usage.includes('공식 사용법 확인');
+
+  const hasPlaceholderSpec =
+    !item.spec ||
+    item.spec.includes('규격 라벨 확인') ||
+    item.spec.includes('상세 함량 라벨 확인') ||
+    item.spec.includes('용량 확인 필요');
+
+  const nextLegalType =
+    isUnverified && master.legalType !== 'unverified' ? master.legalType : item.legalType;
+
+  return {
+    ...item,
+    legalType: nextLegalType,
+    englishName: item.englishName || master.englishName,
+    badge: item.badge || master.badge,
+    spec: hasPlaceholderSpec && master.spec ? master.spec : item.spec,
+    headline: hasPlaceholderHeadline && master.headline ? master.headline : item.headline,
+    targets: hasPlaceholderTargets && master.targets?.length ? master.targets : item.targets,
+    ingredients:
+      hasPlaceholderIngredients && master.ingredients?.length
+        ? master.ingredients
+        : item.ingredients,
+    claims: hasPlaceholderClaims && master.claims?.length ? master.claims : item.claims,
+    features:
+      (!item.features || item.features.length === 0) && master.features?.length
+        ? master.features
+        : item.features,
+    usage: hasPlaceholderUsage && master.usage ? master.usage : item.usage,
+    nutrition:
+      (!item.nutrition || item.nutrition.length === 0) && master.nutrition?.length
+        ? master.nutrition
+        : item.nutrition,
+    faq:
+      (!item.faq || item.faq.length === 0) && master.faq?.length ? master.faq : item.faq,
+    cautions:
+      (!item.cautions || item.cautions.length === 0) && master.cautions?.length
+        ? master.cautions
+        : item.cautions,
+    components:
+      (!item.components || item.components.length === 0) && master.components?.length
+        ? master.components
+        : item.components,
+    crossSell:
+      (!item.crossSell || item.crossSell.length === 0) && master.crossSell?.length
+        ? master.crossSell
+        : item.crossSell,
+    concerns:
+      (!item.concerns || item.concerns.length === 0) && master.concerns?.length
+        ? master.concerns
+        : item.concerns,
+    keywords:
+      (!item.keywords || item.keywords.length === 0) && master.keywords?.length
+        ? master.keywords
+        : item.keywords,
+  };
+}
 
 /** 가이드 미수록 품목 기본 정보 */
 export const getProductInfo = (id: string, name: string, category: Category): ProductInfo => {

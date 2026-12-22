@@ -52,7 +52,7 @@ export function HeroBanner({
   onScrollToCatalog,
 }: HeroBannerProps) {
   const { lang } = useI18n();
-  const { isMember } = useAuth();
+  const { user, isMember } = useAuth();
   const { config } = useCatalog();
   const isKo = lang === 'ko';
 
@@ -259,7 +259,7 @@ export function HeroBanner({
   const currentSlide = slides[activeIndex] ?? slides[0];
   const currentTarget = targetBySlideId[currentSlide.id] ?? null;
   const targetPriceInfo = currentTarget
-    ? getVisiblePrices(currentTarget, isMember, config.pricingDisplay)
+    ? getVisiblePrices(currentTarget, isMember, config.pricingDisplay, Boolean(user))
     : null;
 
   const goPrev = () => {
@@ -515,9 +515,9 @@ export function HeroBanner({
                         className={`hidden sm:inline tabular-nums font-bold shrink-0 ${currentSlide.featuredPriceClass}`}
                       >
                         {targetPriceInfo.showMember && isMember
-                          ? `회원가 ${targetPriceInfo.memberPrice.toLocaleString()}원`
+                          ? `${targetPriceInfo.priceLabel} ${targetPriceInfo.memberPrice.toLocaleString()}원`
                           : targetPriceInfo.showMember && targetPriceInfo.showRetail
-                          ? `${targetPriceInfo.retailPrice.toLocaleString()}원 · 회원가 ${targetPriceInfo.memberPrice.toLocaleString()}원`
+                          ? `${targetPriceInfo.retailPrice.toLocaleString()}원 · ${targetPriceInfo.priceLabel} ${targetPriceInfo.memberPrice.toLocaleString()}원`
                           : `${targetPriceInfo.activePrice.toLocaleString()}원`}
                       </span>
                     </>

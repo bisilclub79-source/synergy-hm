@@ -13,6 +13,7 @@ export const CATEGORIES: Category[] = [
 ];
 
 export type ProductStatus = 'active' | 'soldout' | 'hidden';
+export type ExposedMemberPriceType = 'common' | 'rate' | 'price';
 
 /** 쇼핑몰 화면용 제품 요약 */
 export interface Product {
@@ -20,6 +21,9 @@ export interface Product {
   name: string;
   price: number;
   memberPrice?: number;
+  exposedMemberPriceType?: ExposedMemberPriceType;
+  exposedMemberPrice?: number;
+  exposedMemberDiscountRate?: number;
   category: Category;
   retailPrice?: number;
   imageUrl?: string;
@@ -111,6 +115,9 @@ export interface CatalogItem extends ProductInfo {
   name: string;
   price: number;
   memberPrice?: number;
+  exposedMemberPriceType?: ExposedMemberPriceType;
+  exposedMemberPrice?: number;
+  exposedMemberDiscountRate?: number;
   category: Category;
   imageUrl?: string;
   imageStoragePath?: string;
@@ -123,10 +130,25 @@ export interface CatalogItem extends ProductInfo {
 
 export type GuestPriceVisibility = 'retail_only' | 'both';
 export type MemberPriceVisibility = 'member_only' | 'both';
+export type MemberPricingType = 'discount_rate' | 'eagles';
+export type CustomerPricingMode = 'common' | 'special';
+
+export interface CustomerPricingOverride {
+  /** 'common' = 공통회원가 적용(특별 적용 비활성), 'special' = 개인 특별 적용 활성(공통회원가 비활성) */
+  mode: CustomerPricingMode;
+  /** 특별 적용 시 가격 방식: 'discount_rate'(일반가 대비 할인율 %) 또는 'eagles'(이글스 가격) */
+  type: MemberPricingType;
+  /** 특별 적용 할인율 (0~99 정수 %) */
+  discountRate: number;
+}
 
 export interface PricingDisplaySettings {
   guestView: GuestPriceVisibility;
   memberView: MemberPriceVisibility;
+  /** 공통회원가 적용 방식 (회원 자격 전체에 일괄 적용, 특별 적용 고객 제외) */
+  memberPricingType?: MemberPricingType;
+  /** 공통회원가 할인율 (0~99 정수 %, memberPricingType === 'discount_rate'일 때 적용) */
+  memberDiscountRate?: number;
 }
 
 /** PortOne V2 브라우저 SDK 공개 식별자 (API/Webhook Secret 제외) */
@@ -136,6 +158,28 @@ export interface PortOnePublicConfig {
   tossChannelKey?: string;
   paycoChannelKey?: string;
   identityChannelKey?: string;
+}
+
+/** 검색엔진 최적화(SEO) 및 구글·네이버 소유확인 설정 */
+export interface SeoSettings {
+  /** 대표 도메인 (예: https://synergyhm.co.kr) — 미입력 시 접속 주소 자동 사용 */
+  siteUrl: string;
+  /** 검색 결과 제목 (<title>, og:title) */
+  title: string;
+  /** 검색 결과 요약 설명 (<meta name="description">, og:description) */
+  description: string;
+  /** 대표 검색 키워드 (쉼표 구분) */
+  keywords: string;
+  /** SNS · 검색 공유 대표 이미지 URL (og:image) */
+  ogImage: string;
+  /** 구글 서치콘솔 소유확인 메타태그 content 값 */
+  googleVerification: string;
+  /** 네이버 서치어드바이저 소유확인 메타태그 content 값 */
+  naverVerification: string;
+  /** 선택: 구글 HTML 소유확인 파일명 (예: google1234abcd.html) */
+  googleHtmlFile: string;
+  /** 선택: 네이버 HTML 소유확인 파일명 (예: naver1234abcd.html) */
+  naverHtmlFile: string;
 }
 
 /** 쇼핑몰 공개 설정 */
@@ -165,6 +209,7 @@ export interface ShopConfig {
     faqs: StoreFaq[];
   };
   pricingDisplay?: PricingDisplaySettings;
+  seo?: SeoSettings;
   paymentMode: 'portone' | 'mock';
   portonePublic?: PortOnePublicConfig;
 }
@@ -213,6 +258,7 @@ export interface UserProfile {
   membershipStatus?: MembershipStatus;
   membershipNote?: string;
   membershipUpdatedAt?: string;
+  pricingOverride?: CustomerPricingOverride;
   shippingAddress?: ShippingAddress;
   cart?: { id: string; qty: number }[];
   createdAt?: string;

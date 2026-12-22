@@ -40,6 +40,7 @@ import {
   OperationType,
 } from './firebase';
 import { fetchShopSettings, syncServerPortOnePublicToFirestore, tsToIso } from './firestoreStore';
+import { sanitizePricingOverride } from './pricing';
 import { loadPortOneSdk } from './payment';
 import type { AuthProviderType, KoreanAppProvider, ShippingAddress, UserProfile } from '../types';
 
@@ -330,6 +331,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             membershipStatus: d.membershipStatus === 'member' ? 'member' : 'guest',
             membershipNote: typeof d.membershipNote === 'string' ? d.membershipNote : undefined,
             membershipUpdatedAt: typeof d.membershipUpdatedAt === 'string' ? d.membershipUpdatedAt : undefined,
+            pricingOverride: d.pricingOverride ? sanitizePricingOverride(d.pricingOverride) : undefined,
             shippingAddress: d.shippingAddress || undefined,
             cart: Array.isArray(d.cart) ? d.cart : [],
             createdAt: tsToIso(d.createdAt),
@@ -518,6 +520,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             membershipStatus: prev.membershipStatus === 'member' ? 'member' : 'guest',
             membershipNote: typeof prev.membershipNote === 'string' ? prev.membershipNote : undefined,
             membershipUpdatedAt: typeof prev.membershipUpdatedAt === 'string' ? prev.membershipUpdatedAt : undefined,
+            pricingOverride: prev.pricingOverride ? sanitizePricingOverride(prev.pricingOverride) : undefined,
             shippingAddress: prev.shippingAddress || undefined,
             cart: Array.isArray(prev.cart) ? prev.cart : [],
             createdAt: tsToIso(prev.createdAt),

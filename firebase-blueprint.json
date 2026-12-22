@@ -15,6 +15,7 @@
         "membershipStatus": { "type": "string", "enum": ["member", "guest"], "description": "Admin-assigned customer pricing tier (independent of subscription)" },
         "membershipNote": { "type": "string", "maxLength": 500 },
         "membershipUpdatedAt": { "type": "string", "maxLength": 60 },
+        "pricingOverride": { "type": "object", "description": "Admin-controlled individual member pricing override ({ mode: 'common'|'special', type: 'discount_rate'|'eagles', discountRate: 0..99 })" },
         "shippingAddress": { "type": "object", "description": "Default shipping address map (zip, address1, address2, memo)" },
         "cart": { "type": "array", "description": "Synced cart items (max 50 entries of { id, qty })" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -71,7 +72,10 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 200 },
         "englishName": { "type": "string", "maxLength": 200 },
         "price": { "type": "number" },
-        "memberPrice": { "type": "number", "description": "Member-exclusive price (KRW); 0 means unset/fallback to retail" },
+        "memberPrice": { "type": "number", "description": "Eagles special price (KRW); 0 means unset/fallback to retail" },
+        "exposedMemberPriceType": { "type": "string", "enum": ["common", "rate", "price"], "description": "Per-product exposed member price mode: common (global policy), rate (% discount), or price (direct KRW)" },
+        "exposedMemberPrice": { "type": "number", "description": "Per-product directly entered exposed member price (KRW)" },
+        "exposedMemberDiscountRate": { "type": "number", "description": "Per-product exposed member discount rate (0..99 integer %)" },
         "category": {
           "type": "string",
           "enum": [
@@ -137,7 +141,8 @@
         "shop": { "type": "object" },
         "shipping": { "type": "object" },
         "assistant": { "type": "object" },
-        "pricingDisplay": { "type": "object", "description": "Visibility rules for retail vs member pricing for guest and member customers" },
+        "pricingDisplay": { "type": "object", "description": "Visibility rules and global common member pricing policy (guestView, memberView, memberPricingType, memberDiscountRate)" },
+        "seo": { "type": "object", "description": "Search engine optimization metadata and Google/Naver ownership verification codes (siteUrl, title, description, keywords, ogImage, googleVerification, naverVerification, googleHtmlFile, naverHtmlFile)" },
         "paymentMode": { "type": "string", "enum": ["portone", "mock"] },
         "portonePublic": { "type": "object", "description": "Public PortOne V2 client SDK identifiers (storeId, payment channelKeys, and identityChannelKey only; never secrets)" },
         "updatedAt": { "type": "string", "format": "date-time" }

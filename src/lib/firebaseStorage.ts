@@ -230,7 +230,10 @@ export async function uploadProductImage(
   }
 
   const isDetailPoster = Boolean(
-    filename && (filename.includes('detail-v7-') || filename.includes('detail-0')),
+    filename &&
+      (filename.includes('detail-v8-') ||
+        filename.includes('detail-v7-') ||
+        filename.includes('detail-0')),
   );
   const shouldCompress = !options?.skipCompress && !isDetailPoster && ext !== 'gif';
 

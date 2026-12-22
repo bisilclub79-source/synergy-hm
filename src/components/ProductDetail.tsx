@@ -63,7 +63,7 @@ export function ProductDetail({
 }: ProductDetailProps) {
   const { t, lang } = useI18n();
   const cart = useCart();
-  const { isMember } = useAuth();
+  const { user, isMember } = useAuth();
   const { getInfo, items, config } = useCatalog();
   const catalogItem = items.find((i) => i.id === product.id);
   const { info, data, status } = useTranslatedInfo(product, getInfo(product.id), lang);
@@ -84,7 +84,8 @@ export function ProductDetail({
     info.legalType === 'cosmetic' || info.legalType === 'functionalCosmetic';
   const isPackage = info.legalType === 'package';
   const purchasable = isPurchasable(product);
-  const priceInfo = getVisiblePrices(product, isMember, config.pricingDisplay);
+  const isLoggedIn = Boolean(user);
+  const priceInfo = getVisiblePrices(product, isMember, config.pricingDisplay, isLoggedIn);
 
   const componentRows = useMemo(() => {
     if (!info.components) return [];
@@ -96,11 +97,11 @@ export function ProductDetail({
         label: p ? displayName(p, lang) : data.componentNames?.[i] ?? c.name,
         product: p,
         legalType: (cInfo?.legalType ?? 'unverified') as LegalType,
-        unit: p ? resolveUnitPrice(p, isMember) : 0,
+        unit: p ? resolveUnitPrice(p, isLoggedIn && isMember, config.pricingDisplay) : 0,
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [product.id, products, lang, data, isMember]);
+  }, [product.id, products, lang, data, isLoggedIn, isMember, config.pricingDisplay]);
 
   const packageSum = componentRows.reduce((acc, r) => acc + r.unit * r.qty, 0);
   const packageHasUnknown = componentRows.some((r) => !r.unit);
@@ -143,7 +144,7 @@ export function ProductDetail({
     const list: string[] = [];
     if (product.imageUrl) list.push(product.imageUrl);
     (catalogItem?.gallery ?? [])
-      .filter((u) => !u.includes('detail-0') && !u.includes('detail-v7-'))
+      .filter((u) => !u.includes('detail-0') && !u.includes('detail-v7-') && !u.includes('detail-v8-'))
       .forEach((u) => {
         if (!list.includes(u)) list.push(u);
       });
@@ -288,7 +289,7 @@ export function ProductDetail({
                 <>
                   {priceInfo.showRetail && (
                     <div className="flex items-baseline py-3.5">
-                      <dt className="w-28 shrink-0 text-slate-500">일반가</dt>
+                      <dt className="w-28 shrink-0 text-slate-500">판매가</dt>
                       <dd className="flex items-baseline gap-2 flex-wrap tabular-nums">
                         <span
                           className={
@@ -299,17 +300,12 @@ export function ProductDetail({
                         >
                           {formatKRW(priceInfo.retailPrice)}
                         </span>
-                        {!isMember && (
-                          <span className="text-[11px] font-medium text-slate-500">
-                            비회원 적용가
-                          </span>
-                        )}
                       </dd>
                     </div>
                   )}
                   {priceInfo.showMember && (
                     <div className="flex items-baseline py-3.5">
-                      <dt className="w-28 shrink-0 font-semibold text-brand-dark">회원가</dt>
+                      <dt className="w-28 shrink-0 font-semibold text-brand-dark">{priceInfo.priceLabel}</dt>
                       <dd className="flex items-baseline gap-2 flex-wrap tabular-nums">
                         <span
                           className={
@@ -320,13 +316,8 @@ export function ProductDetail({
                         >
                           {formatKRW(priceInfo.memberPrice)}
                         </span>
-                        {priceInfo.discountRate > 0 && (
-                          <span className="text-xs font-extrabold text-rose-600">
-                            {priceInfo.discountRate}% OFF
-                          </span>
-                        )}
                         <span className="text-[11px] font-medium text-brand-dark/80">
-                          {isMember ? '회원가 적용 중' : '회원 자격 시 적용'}
+                          {isMember ? '회원 적용가' : '회원 자격 시 적용'}
                         </span>
                       </dd>
                     </div>
@@ -357,9 +348,9 @@ export function ProductDetail({
               <div className="flex items-baseline justify-between py-5">
                 <span className="text-sm font-medium text-slate-600">
                   {t.detail.total}
-                  <span className="ml-1.5 text-xs text-slate-400">
-                    ({isMember && priceInfo.hasMemberPrice ? '회원가 적용' : '일반가 적용'})
-                  </span>
+                  {isMember && priceInfo.memberPrice > 0 && (
+                    <span className="ml-1.5 text-xs text-slate-400">(회원가 적용)</span>
+                  )}
                 </span>
                 <span className="text-2xl font-extrabold text-brand-dark tabular-nums">
                   {formatKRW(priceInfo.activePrice * qty)}
@@ -525,7 +516,7 @@ export function ProductDetail({
               <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
                 {crossSell.map((p) => {
                   const ci = getInfo(p.id);
-                  const pi = getVisiblePrices(p, isMember, config.pricingDisplay);
+                  const pi = getVisiblePrices(p, isMember, config.pricingDisplay, isLoggedIn);
                   return (
                     <button
                       type="button"
@@ -551,20 +542,20 @@ export function ProductDetail({
                                   {formatKRW(pi.retailPrice)}
                                 </span>
                                 <span className="text-brand-dark font-extrabold">
-                                  회원가 {formatKRW(pi.memberPrice)}
+                                  {pi.priceLabel} {formatKRW(pi.memberPrice)}
                                 </span>
                               </span>
                             ) : (
                               <span className="inline-flex flex-col leading-tight">
-                                <span>일반가 {formatKRW(pi.retailPrice)}</span>
+                                <span>{formatKRW(pi.retailPrice)}</span>
                                 <span className="text-xs font-bold text-brand-dark">
-                                  회원가 {formatKRW(pi.memberPrice)}
+                                  {pi.priceLabel} {formatKRW(pi.memberPrice)}
                                 </span>
                               </span>
                             )
                           ) : pi.showMember ? (
                             <span className="text-brand-dark font-extrabold">
-                              회원가 {formatKRW(pi.memberPrice)}
+                              {pi.priceLabel} {formatKRW(pi.memberPrice)}
                             </span>
                           ) : (
                             formatKRW(pi.retailPrice)

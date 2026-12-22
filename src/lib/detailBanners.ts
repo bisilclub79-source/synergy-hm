@@ -27,21 +27,39 @@ export const BOTANICAL_SCIENCE_BACKDROP = botanicalScienceImg;
 
 export const DETAIL_POSTER_SLICE_COUNT = 7;
 export const DETAIL_POSTER_V7_PREFIX = 'detail-v7-';
+export const DETAIL_POSTER_V8_PREFIX = 'detail-v8-';
 
 /**
- * Matches any auto-generated detail poster URL (legacy 4-slice `detail-0*` or current 7-slice `detail-v7-*`).
+ * Matches any auto-generated detail poster URL (legacy 4-slice `detail-0*`, `detail-v7-*`, or current enriched `detail-v8-*`).
  */
 export function isAutoDetailPosterUrl(url?: string): boolean {
   if (!url) return false;
-  return url.includes('detail-v7-') || url.includes('detail-0');
+  return (
+    url.includes(DETAIL_POSTER_V8_PREFIX) ||
+    url.includes(DETAIL_POSTER_V7_PREFIX) ||
+    url.includes('detail-0')
+  );
 }
 
 /**
- * Checks whether a product gallery already contains the complete 7-image Firebase Storage detail poster set.
+ * Counts how many valid detail images are stored for a product.
+ * When `requiresV8` is true (product received web-researched enrichment), older pre-enrichment
+ * `detail-v7-` posters are treated as stale so the product is queued for a fresh 7-image build.
  */
-export function hasSevenDetailPosters(gallery?: string[]): boolean {
-  if (!Array.isArray(gallery)) return false;
-  return gallery.filter((u) => u.includes(DETAIL_POSTER_V7_PREFIX)).length >= DETAIL_POSTER_SLICE_COUNT;
+export function getDetailPosterCount(gallery?: string[], requiresV8 = false): number {
+  if (!Array.isArray(gallery) || gallery.length === 0) return 0;
+  const v8Count = gallery.filter((u) => u.includes(DETAIL_POSTER_V8_PREFIX)).length;
+  const v7Count = gallery.filter((u) => u.includes(DETAIL_POSTER_V7_PREFIX)).length;
+  const customCount = gallery.filter((u) => Boolean(u) && !isAutoDetailPosterUrl(u)).length;
+  const validAutoCount = requiresV8 ? v8Count : Math.max(v8Count, v7Count);
+  return validAutoCount + customCount;
+}
+
+/**
+ * Checks whether a product gallery already contains at least 7 fresh detail images in Firebase Storage.
+ */
+export function hasSevenDetailPosters(gallery?: string[], requiresV8 = false): boolean {
+  return getDetailPosterCount(gallery, requiresV8) >= DETAIL_POSTER_SLICE_COUNT;
 }
 
 const THEMES: Record<Category, DetailVisualTheme> = {

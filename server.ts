@@ -1,6 +1,8 @@
 import "dotenv/config";
+import fs from "fs";
 import express from "express";
 import path from "path";
+import { registerSeoRoutes, renderSeoHtml } from "./server/seo";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import { registerPaymentRoutes } from "./server/payments";
@@ -101,18 +103,39 @@ async function startServer() {
   registerPaymentRoutes(app);
   registerQuickAuthRoutes(app);
   registerAdminRoutes(app);
+  registerSeoRoutes(app);
 
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
-      appType: "spa",
+      appType: "custom",
     });
     app.use(vite.middlewares);
+    app.get(/.*/, async (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
+      try {
+        const rawHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const html = await renderSeoHtml(transformed, req);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).send(html);
+      } catch (e) {
+        vite.ssrFixStacktrace(e as Error);
+        next(e);
+      }
+    });
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get(/.*/, (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    const indexPath = path.join(distPath, 'index.html');
+    app.use(express.static(distPath, { index: false }));
+    app.get(/.*/, async (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
+      try {
+        const rawHtml = fs.readFileSync(indexPath, 'utf8');
+        const html = await renderSeoHtml(rawHtml, req);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).send(html);
+      } catch (e) {
+        next(e);
+      }
     });
   }
 

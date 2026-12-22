@@ -16,7 +16,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { getProducts, OFFICIAL_MEMBER_PRICES } from '../data';
-import { getProductInfo } from '../catalog';
+import { getProductInfo, mergeWithMasterInfo } from '../catalog';
 import { EN_NAMES } from '../productNames';
 import {
   CATEGORIES,
@@ -24,12 +24,15 @@ import {
   type CatalogItem,
   type ConcernTag,
   type Courier,
+  type CustomerPricingOverride,
+  type ExposedMemberPriceType,
   type FullShopSettings,
   type MembershipStatus,
   type OrderRecord,
   type OrderStatus,
   type PortOnePublicConfig,
   type PricingDisplaySettings,
+  type SeoSettings,
   type StoreFaq,
   type UserProfile,
 } from '../types';
@@ -40,7 +43,12 @@ import {
   isOptimizedStorageImageUrl,
   migrateImageUrlToStorage,
 } from './firebaseStorage';
-import { DEFAULT_PRICING_DISPLAY } from './pricing';
+import {
+  clampDiscountRate,
+  DEFAULT_PRICING_DISPLAY,
+  sanitizePricingOverride,
+} from './pricing';
+import { DEFAULT_SEO_SETTINGS, sanitizeSeoSettings } from './seo';
 
 export const DEFAULT_COURIERS: Courier[] = [
   { code: 'cj', name: 'CJ대한통운', trackingUrl: 'https://trace.cjlogistics.com/next/tracking.html?wblNo={no}', enabled: true },
@@ -89,6 +97,7 @@ export const DEFAULT_FULL_SETTINGS: FullShopSettings = {
     faqs: DEFAULT_FAQS,
   },
   pricingDisplay: DEFAULT_PRICING_DISPLAY,
+  seo: DEFAULT_SEO_SETTINGS,
   paymentMode: 'mock',
 };
 
@@ -211,12 +220,20 @@ function buildProductFields(input: Partial<CatalogItem>, id: string) {
         }))
     : [];
 
+  const exposedMemberPriceType: ExposedMemberPriceType =
+    input.exposedMemberPriceType === 'rate' || input.exposedMemberPriceType === 'price'
+      ? input.exposedMemberPriceType
+      : 'common';
+
   return {
     id,
     name: s(input.name, 200) || 'Unnamed Product',
     englishName: s(input.englishName, 200),
     price: Math.round(num(input.price, 0, 100000000)),
     memberPrice: Math.round(num(input.memberPrice, 0, 100000000)),
+    exposedMemberPriceType,
+    exposedMemberPrice: Math.round(num(input.exposedMemberPrice, 0, 100000000)),
+    exposedMemberDiscountRate: clampDiscountRate(input.exposedMemberDiscountRate ?? 0),
     category,
     legalType,
     status,
@@ -242,18 +259,51 @@ function buildProductFields(input: Partial<CatalogItem>, id: string) {
   };
 }
 
+/**
+ * Extracts only the Firestore-rules-whitelisted product content/metadata fields (excluding price, status, sortOrder, images, gallery)
+ * so batch detail poster generation can safely persist web-researched details alongside the 7 gallery URLs.
+ */
+export function buildEnrichedMetadataPatch(input: CatalogItem) {
+  const f = buildProductFields(input, input.id);
+  return {
+    englishName: f.englishName,
+    legalType: f.legalType,
+    badge: f.badge,
+    spec: f.spec,
+    headline: f.headline,
+    targets: f.targets,
+    ingredients: f.ingredients,
+    claims: f.claims,
+    features: f.features,
+    usage: f.usage,
+    nutrition: f.nutrition,
+    faq: f.faq,
+    cautions: f.cautions,
+    components: f.components,
+    crossSell: f.crossSell,
+    concerns: f.concerns,
+    keywords: f.keywords,
+  };
+}
+
 function docToCatalogItem(raw: Record<string, any>): CatalogItem {
   const id = String(raw.id || '');
   const resolvedMemberPrice =
     raw.memberPrice !== undefined && raw.memberPrice !== null
       ? Number(raw.memberPrice || 0)
       : (OFFICIAL_MEMBER_PRICES[id] ?? 0);
-  return {
+  const parsed: CatalogItem = {
     id,
     name: String(raw.name || ''),
     englishName: raw.englishName || undefined,
     price: Number(raw.price || 0),
     memberPrice: resolvedMemberPrice,
+    exposedMemberPriceType:
+      raw.exposedMemberPriceType === 'rate' || raw.exposedMemberPriceType === 'price'
+        ? raw.exposedMemberPriceType
+        : 'common',
+    exposedMemberPrice: Number(raw.exposedMemberPrice || 0),
+    exposedMemberDiscountRate: clampDiscountRate(raw.exposedMemberDiscountRate ?? 0),
     category: raw.category || 'Core Nutrition',
     legalType: raw.legalType || 'unverified',
     status: raw.status || 'active',
@@ -279,6 +329,7 @@ function docToCatalogItem(raw: Record<string, any>): CatalogItem {
     createdAt: raw.createdAt ? tsToIso(raw.createdAt) : undefined,
     updatedAt: raw.updatedAt ? tsToIso(raw.updatedAt) : undefined,
   };
+  return mergeWithMasterInfo(parsed);
 }
 
 // ── Public Storefront Reads ──
@@ -324,7 +375,9 @@ function sanitizePortOnePublic(raw?: Partial<PortOnePublicConfig> | null): PortO
 function sanitizePricingDisplay(raw?: Partial<PricingDisplaySettings> | null): PricingDisplaySettings {
   const guestView = raw?.guestView === 'both' ? 'both' : 'retail_only';
   const memberView = raw?.memberView === 'member_only' ? 'member_only' : 'both';
-  return { guestView, memberView };
+  const memberPricingType = raw?.memberPricingType === 'discount_rate' ? 'discount_rate' : 'eagles';
+  const memberDiscountRate = clampDiscountRate(raw?.memberDiscountRate ?? 10);
+  return { guestView, memberView, memberPricingType, memberDiscountRate };
 }
 
 function normalizeShopSettings(data?: Partial<FullShopSettings>): FullShopSettings {
@@ -364,6 +417,7 @@ function normalizeShopSettings(data?: Partial<FullShopSettings>): FullShopSettin
         : DEFAULT_FULL_SETTINGS.assistant.suggestions,
     },
     pricingDisplay: sanitizePricingDisplay(data.pricingDisplay),
+    seo: sanitizeSeoSettings(data.seo as Partial<SeoSettings> | undefined),
     paymentMode: data.paymentMode === 'portone' || hasPortOnePublic ? 'portone' : 'mock',
     ...(portonePublic ? { portonePublic } : {}),
   };
@@ -554,7 +608,14 @@ export async function deleteProductFirestore(
 }
 
 export async function updateProductPricesBatchAdmin(
-  updates: { id: string; price: number; memberPrice: number }[],
+  updates: {
+    id: string;
+    price: number;
+    memberPrice: number;
+    exposedMemberPriceType?: 'common' | 'rate' | 'price';
+    exposedMemberPrice?: number;
+    exposedMemberDiscountRate?: number;
+  }[],
 ): Promise<number> {
   if (updates.length === 0) return 0;
   try {
@@ -562,9 +623,16 @@ export async function updateProductPricesBatchAdmin(
     for (let i = 0; i < updates.length; i += CHUNK) {
       const batch = writeBatch(db);
       for (const u of updates.slice(i, i + CHUNK)) {
+        const expType =
+          u.exposedMemberPriceType === 'rate' || u.exposedMemberPriceType === 'price'
+            ? u.exposedMemberPriceType
+            : 'common';
         batch.update(doc(db, 'products', u.id), {
           price: Math.round(num(u.price, 0, 100000000)),
           memberPrice: Math.round(num(u.memberPrice, 0, 100000000)),
+          exposedMemberPriceType: expType,
+          exposedMemberPrice: Math.round(num(u.exposedMemberPrice, 0, 100000000)),
+          exposedMemberDiscountRate: clampDiscountRate(u.exposedMemberDiscountRate ?? 0),
           updatedAt: serverTimestamp(),
         });
       }
@@ -622,11 +690,13 @@ export async function saveShopSettingsFirestore(next: FullShopSettings): Promise
     const paymentMode: 'portone' | 'mock' =
       next.paymentMode === 'portone' || hasPortOnePublic ? 'portone' : 'mock';
     const pricingDisplay = sanitizePricingDisplay(next.pricingDisplay);
+    const seo = sanitizeSeoSettings(next.seo);
     const payload: Record<string, unknown> = {
       shop: next.shop,
       shipping: next.shipping,
       assistant: next.assistant,
       pricingDisplay,
+      seo,
       paymentMode,
       ...(portonePublic ? { portonePublic } : {}),
       updatedAt: serverTimestamp(),
@@ -635,6 +705,7 @@ export async function saveShopSettingsFirestore(next: FullShopSettings): Promise
     return {
       ...next,
       pricingDisplay,
+      seo,
       paymentMode,
       ...(portonePublic ? { portonePublic } : { portonePublic: undefined }),
     };
@@ -743,17 +814,26 @@ export async function seedCatalogToFirestore(
 
       for (const item of slice) {
         const existing = existingMap.get(item.id);
-        // Preserve already-migrated Firebase Storage URL and admin-configured memberPrice if present
+        // Preserve already-migrated Firebase Storage URL, gallery, status, sortOrder, and all admin-configured prices
         const keepStorageUrl = existing?.imageUrl && isFirebaseStorageUrl(existing.imageUrl);
+        const existingPrice = Number(existing?.price || 0);
+        const preservedPrice = existingPrice > 0 ? existingPrice : Number(item.price || 0);
         const existingMemberPrice = Number(existing?.memberPrice || 0);
         const preservedMemberPrice =
           existingMemberPrice > 0 ? existingMemberPrice : Number(item.memberPrice || 0);
         const fields = buildProductFields(
           {
             ...item,
+            price: preservedPrice,
             memberPrice: preservedMemberPrice,
+            exposedMemberPriceType: existing?.exposedMemberPriceType ?? item.exposedMemberPriceType,
+            exposedMemberPrice: existing?.exposedMemberPrice ?? item.exposedMemberPrice,
+            exposedMemberDiscountRate: existing?.exposedMemberDiscountRate ?? item.exposedMemberDiscountRate,
+            status: existing?.status ?? item.status,
+            sortOrder: existing?.sortOrder !== undefined ? Number(existing.sortOrder) : item.sortOrder,
             imageUrl: keepStorageUrl ? existing.imageUrl : item.imageUrl,
             imageStoragePath: keepStorageUrl ? (existing.imageStoragePath || '') : '',
+            gallery: Array.isArray(existing?.gallery) ? existing.gallery : item.gallery,
           },
           item.id,
         );
@@ -1320,6 +1400,7 @@ function docToUserProfile(id: string, d: Record<string, any>): UserProfile {
     membershipStatus: d.membershipStatus === 'member' ? 'member' : 'guest',
     membershipNote: typeof d.membershipNote === 'string' ? d.membershipNote : undefined,
     membershipUpdatedAt: typeof d.membershipUpdatedAt === 'string' ? d.membershipUpdatedAt : undefined,
+    pricingOverride: d.pricingOverride ? sanitizePricingOverride(d.pricingOverride) : undefined,
     shippingAddress: d.shippingAddress || undefined,
     cart: Array.isArray(d.cart) ? d.cart : [],
     createdAt: d.createdAt ? tsToIso(d.createdAt) : undefined,
@@ -1350,20 +1431,91 @@ export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
 
 export async function updateUserMembershipAdmin(
   uid: string,
-  params: { membershipStatus: MembershipStatus; membershipNote?: string },
-): Promise<{ membershipStatus: MembershipStatus; membershipNote: string; membershipUpdatedAt: string }> {
+  params: {
+    membershipStatus: MembershipStatus;
+    membershipNote?: string;
+    pricingOverride?: CustomerPricingOverride;
+  },
+): Promise<{
+  membershipStatus: MembershipStatus;
+  membershipNote: string;
+  membershipUpdatedAt: string;
+  pricingOverride?: CustomerPricingOverride;
+}> {
   const path = `users/${uid}`;
   const membershipStatus: MembershipStatus = params.membershipStatus === 'member' ? 'member' : 'guest';
   const membershipNote = s(params.membershipNote, 500);
   const membershipUpdatedAt = new Date().toISOString();
+  const pricingOverride = params.pricingOverride
+    ? sanitizePricingOverride(params.pricingOverride)
+    : undefined;
   try {
     await updateDoc(doc(db, 'users', uid), {
       membershipStatus,
       membershipNote,
       membershipUpdatedAt,
+      ...(pricingOverride ? { pricingOverride } : {}),
       updatedAt: serverTimestamp(),
     });
-    return { membershipStatus, membershipNote, membershipUpdatedAt };
+    return { membershipStatus, membershipNote, membershipUpdatedAt, pricingOverride };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function bulkUpdateUsersMembershipAdmin(
+  uids: string[],
+  params: {
+    membershipStatus?: MembershipStatus;
+    pricingOverride?: CustomerPricingOverride;
+  },
+): Promise<number> {
+  const uniqueUids = Array.from(new Set(uids.filter(Boolean)));
+  if (uniqueUids.length === 0) return 0;
+  const membershipUpdatedAt = new Date().toISOString();
+  const pricingOverride = params.pricingOverride
+    ? sanitizePricingOverride(params.pricingOverride)
+    : undefined;
+  try {
+    const CHUNK = 400;
+    for (let i = 0; i < uniqueUids.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const uid of uniqueUids.slice(i, i + CHUNK)) {
+        const patch: Record<string, any> = {
+          membershipUpdatedAt,
+          updatedAt: serverTimestamp(),
+        };
+        if (params.membershipStatus) {
+          patch.membershipStatus = params.membershipStatus === 'member' ? 'member' : 'guest';
+        }
+        if (pricingOverride) {
+          patch.pricingOverride = pricingOverride;
+        }
+        batch.update(doc(db, 'users', uid), patch);
+      }
+      await batch.commit();
+    }
+    return uniqueUids.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'users');
+  }
+}
+
+export async function updatePricingDisplayAdmin(
+  next: Partial<PricingDisplaySettings>,
+): Promise<PricingDisplaySettings> {
+  const path = 'settings/shop';
+  try {
+    const current = await fetchShopSettings();
+    const merged = sanitizePricingDisplay({
+      ...(current.pricingDisplay ?? DEFAULT_PRICING_DISPLAY),
+      ...next,
+    });
+    const saved = await saveShopSettingsFirestore({
+      ...current,
+      pricingDisplay: merged,
+    });
+    return saved.pricingDisplay ?? merged;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

@@ -43,7 +43,7 @@ export function ProductSearch({
   const inputRef = useRef<HTMLInputElement>(null);
   const { lang, t } = useI18n();
   const { items, products, infoMap, config } = useCatalog();
-  const { isMember } = useAuth();
+  const { user, isMember } = useAuth();
   const cart = useCart();
 
   useEffect(() => {
@@ -105,6 +105,7 @@ export function ProductSearch({
         lang,
         concernLabels: t.concerns,
         isMember,
+        isLoggedIn: Boolean(user),
       });
       // Fallback to direct name substring matches if rule engine found none
       let matchedIds = reply.productIds;
@@ -261,13 +262,13 @@ export function ProductSearch({
                                 {(() => {
                                   if (p.status === 'soldout') return t.card.soldOut;
                                   if (p.price <= 0) return t.card.priceUnknown;
-                                  const pi = getVisiblePrices(p, isMember, config.pricingDisplay);
+                                  const pi = getVisiblePrices(p, isMember, config.pricingDisplay, Boolean(user));
                                   if (pi.showRetail && pi.showMember) {
                                     return isMember
-                                      ? `회원가 ${formatKRW(pi.memberPrice)} (일반가 ${formatKRW(pi.retailPrice)})`
-                                      : `일반가 ${formatKRW(pi.retailPrice)} · 회원가 ${formatKRW(pi.memberPrice)}`;
+                                      ? `${pi.priceLabel} ${formatKRW(pi.memberPrice)} (${formatKRW(pi.retailPrice)})`
+                                      : `${formatKRW(pi.retailPrice)} · ${pi.priceLabel} ${formatKRW(pi.memberPrice)}`;
                                   }
-                                  if (pi.showMember) return `회원가 ${formatKRW(pi.memberPrice)}`;
+                                  if (pi.showMember) return `${pi.priceLabel} ${formatKRW(pi.memberPrice)}`;
                                   return formatKRW(pi.retailPrice);
                                 })()}
                                 <span className="text-gray-300 mx-1.5">·</span>
@@ -335,13 +336,13 @@ export function ProductSearch({
                           {(() => {
                             if (p.status === 'soldout') return t.card.soldOut;
                             if (p.price <= 0) return t.card.priceUnknown;
-                            const pi = getVisiblePrices(p, isMember, config.pricingDisplay);
+                            const pi = getVisiblePrices(p, isMember, config.pricingDisplay, Boolean(user));
                             if (pi.showRetail && pi.showMember) {
                               return isMember
-                                ? `회원가 ${formatKRW(pi.memberPrice)}`
-                                : `일반가 ${formatKRW(pi.retailPrice)} · 회원가 ${formatKRW(pi.memberPrice)}`;
+                                ? `${pi.priceLabel} ${formatKRW(pi.memberPrice)}`
+                                : `${formatKRW(pi.retailPrice)} · ${pi.priceLabel} ${formatKRW(pi.memberPrice)}`;
                             }
-                            if (pi.showMember) return `회원가 ${formatKRW(pi.memberPrice)}`;
+                            if (pi.showMember) return `${pi.priceLabel} ${formatKRW(pi.memberPrice)}`;
                             return formatKRW(pi.retailPrice);
                           })()}
                         </div>

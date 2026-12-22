@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { CatalogItem, LegalType, Product, ProductInfo } from '../types';
 import { formatKRW, useI18n } from '../i18n';
 import { displayName } from '../productNames';
+import { requiresV8DetailPosters } from '../catalog';
 import {
   getCutoutDataUrl,
   getDetailTheme,
@@ -117,7 +118,8 @@ export function ProductDetailPoster({
   const isAccessory = info.legalType === 'accessory';
 
   const gallery = catalogItem?.gallery ?? [];
-  const hasSevenSaved = hasSevenDetailPosters(gallery);
+  const needsV8 = requiresV8DetailPosters(catalogItem?.id || product.id);
+  const hasSevenSaved = hasSevenDetailPosters(gallery, needsV8);
   const customGallery = gallery.filter((u) => !isAutoDetailPosterUrl(u));
 
   // Automatically generate & store all 7 detail poster images (.webp) into Firebase Storage

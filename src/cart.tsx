@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
-import type { Product, ShopConfig } from './types';
+import type { PricingDisplaySettings, Product, ShopConfig } from './types';
 import { calcShipping, MAX_QTY_PER_ITEM } from './config/shop';
 import { useCatalog } from './store/catalog';
 import { useAuth } from './lib/auth';
@@ -34,12 +34,17 @@ const STORAGE_KEY = 'synergy.cart.v1';
 
 export const isPurchasable = (p?: Product) => !!p && p.price > 0 && (p.status ?? 'active') === 'active';
 
-export const resolveLines = (lines: CartLine[], products: Product[], isMember = false): ResolvedLine[] =>
+export const resolveLines = (
+  lines: CartLine[],
+  products: Product[],
+  isMember = false,
+  pricingDisplay?: PricingDisplaySettings,
+): ResolvedLine[] =>
   lines
     .map(l => {
       const product = products.find(p => p.id === l.id);
       if (!product || !isPurchasable(product)) return null;
-      const unitPrice = resolveUnitPrice(product, isMember);
+      const unitPrice = resolveUnitPrice(product, isMember, pricingDisplay);
       return { ...l, product, unitPrice, lineTotal: unitPrice * l.qty };
     })
     .filter((l): l is ResolvedLine => !!l);
@@ -105,7 +110,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [uid, lines, syncCart]);
 
-  const resolved = useMemo(() => resolveLines(lines, products, isMember), [lines, products, isMember]);
+  const resolved = useMemo(
+    () => resolveLines(lines, products, Boolean(user) && isMember, config.pricingDisplay),
+    [lines, products, user, isMember, config.pricingDisplay],
+  );
   const { subtotal, shipping, total } = summarize(resolved, config.shipping);
 
   const value: CartContextType = {

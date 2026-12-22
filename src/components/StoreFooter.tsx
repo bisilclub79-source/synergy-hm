@@ -1,18 +1,18 @@
 import { useState } from 'react';
-import { FileText, RotateCcw, ShieldCheck, Truck, X } from 'lucide-react';
+import { FileText, X } from 'lucide-react';
 import type { ShopConfig } from '../types';
+import type { GuideSectionId } from './StoreGuidePage';
 
-type PolicyDoc = 'terms' | 'privacy' | 'shipping' | null;
+type PolicyDoc = 'terms' | 'privacy' | null;
 
 interface StoreFooterProps {
   shop: ShopConfig['shop'];
   shipping: ShopConfig['shipping'];
-  footerNote: string;
+  footerNote?: string;
+  onOpenGuide?: (section: GuideSectionId) => void;
 }
 
-const fmtWon = (n: number) => `₩${(n || 0).toLocaleString('ko-KR')}`;
-
-export function StoreFooter({ shop, shipping, footerNote }: StoreFooterProps) {
+export function StoreFooter({ shop, onOpenGuide }: StoreFooterProps) {
   const [policy, setPolicy] = useState<PolicyDoc>(null);
 
   const companyName = shop.companyName || '하라생활건강';
@@ -34,71 +34,39 @@ export function StoreFooter({ shop, shipping, footerNote }: StoreFooterProps) {
               <div className="font-bold text-gray-800 tracking-[0.18em] text-sm">
                 SYNERGY <span className="text-brand font-light">HM</span>
               </div>
-              <span className="text-[11px] text-gray-400 hidden sm:inline">
-                운영사 {companyName}
+              <span className="text-[11px] text-gray-400">
+                시너지에이치엠 · 운영사 {companyName}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
               <button
                 type="button"
                 onClick={() => setPolicy('terms')}
-                className="text-gray-600 hover:text-gray-900 font-medium"
+                className="text-gray-600 hover:text-gray-900 font-medium cursor-pointer"
               >
                 이용약관
               </button>
               <button
                 type="button"
                 onClick={() => setPolicy('privacy')}
-                className="text-gray-700 hover:text-gray-900 font-bold"
+                className="text-gray-700 hover:text-gray-900 font-bold cursor-pointer"
               >
                 개인정보처리방침
               </button>
               <button
                 type="button"
-                onClick={() => setPolicy('shipping')}
-                className="text-gray-600 hover:text-gray-900 font-medium"
+                onClick={() => onOpenGuide?.('shipping')}
+                className="text-gray-600 hover:text-gray-900 font-medium cursor-pointer"
               >
-                배송·교환·환불 안내
+                배송·물류·교환·환불
               </button>
-              <a
-                href="/admin"
-                className="text-gray-400 hover:text-gray-700 font-medium underline underline-offset-4"
+              <button
+                type="button"
+                onClick={() => onOpenGuide?.('legal')}
+                className="text-gray-600 hover:text-gray-900 font-medium cursor-pointer"
               >
-                관리자 페이지
-              </a>
-            </div>
-          </div>
-
-          {/* 물류·배송 / 교환·반품 / 제품·법적 고지 요약 */}
-          <div className="grid md:grid-cols-3 gap-4">
-            <div className="bg-white border border-gray-200/80 rounded-xl p-4 space-y-1.5">
-              <div className="flex items-center gap-1.5 font-bold text-gray-800 text-xs">
-                <Truck className="w-3.5 h-3.5 text-brand shrink-0" />
-                배송 · 물류 안내
-              </div>
-              <p className="text-[11px] leading-relaxed text-gray-500">
-                기본 배송비 {fmtWon(shipping.fee)} ({fmtWon(shipping.freeThreshold)} 이상 구매 시 무료배송 · 제주 및 도서산간 {fmtWon(shipping.jejuExtraFee)} 추가). 결제 완료 후 영업일 기준 1~3일 이내 순차 출고되며 CJ대한통운 등 지정 택배사를 통해 배송됩니다.
-              </p>
-            </div>
-
-            <div className="bg-white border border-gray-200/80 rounded-xl p-4 space-y-1.5">
-              <div className="flex items-center gap-1.5 font-bold text-gray-800 text-xs">
-                <RotateCcw className="w-3.5 h-3.5 text-brand shrink-0" />
-                교환 · 반품 · 청약철회 안내
-              </div>
-              <p className="text-[11px] leading-relaxed text-gray-500">
-                「전자상거래법」에 따라 상품 수령일로부터 7일 이내 청약철회가 가능합니다. 단순 변심 시 왕복 배송비 {fmtWon(shipping.returnFee)}이 부과되며, 상품 불량·오배송 시 판매자가 전액 부담합니다. 단, 개봉·섭취·훼손된 식품 및 화장품은 반품이 제한됩니다.
-              </p>
-            </div>
-
-            <div className="bg-white border border-gray-200/80 rounded-xl p-4 space-y-1.5">
-              <div className="flex items-center gap-1.5 font-bold text-gray-800 text-xs">
-                <ShieldCheck className="w-3.5 h-3.5 text-brand shrink-0" />
-                제품 · 거래 법적 고지
-              </div>
-              <p className="text-[11px] leading-relaxed text-gray-500">
-                건강기능식품은 질병의 예방 및 치료를 위한 의약품이 아니며, 전 제품 시너지월드와이드코리아(주) 공식 제품 기준 정보를 제공합니다. 결제 취소·환불은 카드사 기준 3~5영업일, 계좌 환불은 2~3영업일 이내 처리됩니다.
-              </p>
+                제품·거래 법적
+              </button>
             </div>
           </div>
 
@@ -143,12 +111,9 @@ export function StoreFooter({ shop, shipping, footerNote }: StoreFooterProps) {
               <span>
                 <strong className="font-semibold text-gray-700">이메일:</strong> {csEmail}
               </span>
-              <span>
-                <strong className="font-semibold text-gray-700">개인정보보호책임자:</strong> {privacyOfficer}
-              </span>
             </div>
             <p className="text-gray-400 pt-1">
-              {footerNote} · Copyright © {new Date().getFullYear()} {companyName}. All rights reserved.
+              Copyright © {new Date().getFullYear()} {companyName}. All rights reserved.
             </p>
           </div>
         </div>
@@ -169,7 +134,6 @@ export function StoreFooter({ shop, shipping, footerNote }: StoreFooterProps) {
                 <FileText className="w-4 h-4 text-brand" />
                 {policy === 'terms' && '전자상거래 표준 이용약관'}
                 {policy === 'privacy' && '개인정보처리방침'}
-                {policy === 'shipping' && '배송 · 교환 · 반품 · 환불 정책'}
               </div>
               <button
                 type="button"
@@ -247,42 +211,6 @@ export function StoreFooter({ shop, shipping, footerNote }: StoreFooterProps) {
                     <h3 className="font-bold text-gray-900">5. 개인정보보호책임자</h3>
                     <p>
                       책임자: {privacyOfficer} · 전화: {csPhone} · 이메일: {csEmail}
-                    </p>
-                  </section>
-                </>
-              )}
-
-              {policy === 'shipping' && (
-                <>
-                  <section className="space-y-1">
-                    <h3 className="font-bold text-gray-900">1. 배송 및 물류 안내</h3>
-                    <ul className="list-disc pl-4 space-y-1">
-                      <li>배송 방법: 택배 배송 (CJ대한통운 등 국내 주요 택배사)</li>
-                      <li>기본 배송비: {fmtWon(shipping.fee)} ({fmtWon(shipping.freeThreshold)} 이상 구매 시 무료배송)</li>
-                      <li>제주 및 도서산간 지역: 추가 배송비 {fmtWon(shipping.jejuExtraFee)} 부과</li>
-                      <li>출고 일정: 결제 완료 확인 후 영업일 기준 1~3일 이내 순차 출고 (주말·공휴일 제외)</li>
-                    </ul>
-                  </section>
-                  <section className="space-y-1">
-                    <h3 className="font-bold text-gray-900">2. 교환 및 반품 안내</h3>
-                    <ul className="list-disc pl-4 space-y-1">
-                      <li>접수 기한: 상품 수령일로부터 7일 이내 고객센터({csPhone} / {csEmail}) 접수</li>
-                      <li>단순 변심: 미개봉·미사용 상태에 한해 가능하며 왕복 배송비 {fmtWon(shipping.returnFee)}이 부과됩니다.</li>
-                      <li>상품 하자 및 오배송: 배송비는 판매자({companyName})가 전액 부담합니다.</li>
-                      <li>반품 주소: {address} ({companyName})</li>
-                    </ul>
-                  </section>
-                  <section className="space-y-1">
-                    <h3 className="font-bold text-gray-900">3. 교환·반품이 제한되는 경우</h3>
-                    <ul className="list-disc pl-4 space-y-1">
-                      <li>건강기능식품·일반식품·화장품의 외부 포장 또는 봉인 라벨을 개봉·훼손하였거나 일부 섭취·사용한 경우</li>
-                      <li>고객 부주의로 인한 상품 파손, 변질 또는 수령 후 7일이 경과하여 재판매가 곤란한 경우</li>
-                    </ul>
-                  </section>
-                  <section className="space-y-1">
-                    <h3 className="font-bold text-gray-900">4. 환불 처리 기간</h3>
-                    <p>
-                      반품 상품 회수 및 검수 완료 후 신용카드는 카드사 영업일 기준 3~5일 이내 승인 취소되며, 계좌이체·가상계좌 환불은 영업일 기준 2~3일 이내 지정 계좌로 입금됩니다.
                     </p>
                   </section>
                 </>
