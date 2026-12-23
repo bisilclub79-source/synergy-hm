@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, LogIn, UserPlus, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, LogIn, UserPlus, X } from 'lucide-react';
 import { useI18n, formatKRW } from '../i18n';
 import { useCart, resolveLines, summarize } from '../cart';
 import { useCatalog } from '../store/catalog';
@@ -7,7 +7,16 @@ import { getPublicMemberEmail, useAuth } from '../lib/auth';
 import { displayName } from '../productNames';
 import { ProductVisual } from './ProductVisual';
 import { QuickAuthIconRows } from './AuthModal';
-import { PAY_METHODS, PayMethod, PaymentConfig, PaymentResult, getPaymentConfig, processPayment } from '../lib/payment';
+import {
+  EASY_PAY_PROVIDERS,
+  EasyPayProvider,
+  PAY_METHODS,
+  PayMethod,
+  PaymentConfig,
+  PaymentResult,
+  getPaymentConfig,
+  processPayment,
+} from '../lib/payment';
 import { resolveEffectiveMemberRule } from '../lib/pricing';
 
 interface CheckoutProps {
@@ -37,11 +46,15 @@ function ResultView({ result, onClose, onRetry }: { result: PaymentResult; onClo
       <h2 className="text-xl font-bold text-gray-900 mt-5">{result.ok ? t.checkout.successTitle : t.checkout.failTitle}</h2>
       {result.ok ? (
         <dl className="mt-6 bg-gray-50 rounded-xl p-5 text-sm space-y-2 text-left">
-          <div className="flex justify-between"><dt className="text-gray-500">{t.checkout.orderNo}</dt><dd className="font-mono text-gray-900">{result.orderId}</dd></div>
+          <div className="flex justify-between gap-2"><dt className="text-gray-500 shrink-0">{t.checkout.orderNo}</dt><dd className="font-mono text-gray-900 break-all text-right">{result.orderId}</dd></div>
           {result.amount > 0 && (
             <div className="flex justify-between"><dt className="text-gray-500">{t.checkout.paidAmount}</dt><dd className="font-bold text-gray-900">{formatKRW(result.amount)}</dd></div>
           )}
-          <div className="text-xs text-emerald-700 pt-2">주문 내역이 계정에 안전하게 저장되었습니다. 상단 "주문조회"에서 언제든 확인하실 수 있습니다.</div>
+          <div className="text-xs text-emerald-700 pt-2 leading-relaxed">
+            {result.isGuest
+              ? '비회원 주문이 정상 접수되었습니다. 위 주문번호와 주문 시 입력한 휴대폰 번호로 상단 "내정보 / 주문조회"에서 언제든 조회하실 수 있습니다.'
+              : '주문 내역이 계정에 안전하게 저장되었습니다. 상단 "내정보 / 주문조회"에서 언제든 확인하실 수 있습니다.'}
+          </div>
           {result.mode === 'mock' && <div className="text-xs text-amber-700 pt-1">[{t.checkout.testMode}] {t.checkout.testModeDesc}</div>}
         </dl>
       ) : (
@@ -77,7 +90,9 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   const [config, setConfig] = useState<PaymentConfig | null>(null);
   const [form, setForm] = useState({ name: '', phone: '', email: '', zip: '', address1: '', address2: '', memo: '' });
   const [saveShipping, setSaveShipping] = useState(true);
+  const [showQuickAuth, setShowQuickAuth] = useState(false);
   const [payOption, setPayOption] = useState<PayOption>('CARD');
+  const [easyPayProvider, setEasyPayProvider] = useState<EasyPayProvider>('KAKAOPAY');
   const [agree, setAgree] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -144,18 +159,14 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) {
-      setError('주문 내역 보관 및 조회를 위해 먼저 로그인 또는 간편가입을 진행해 주세요.');
-      return;
-    }
-    if (!form.name || !form.phone || !form.email || !form.zip || !form.address1 || !agree) {
+    if (!form.name.trim() || !form.phone.trim() || !form.email.trim() || !form.zip.trim() || !form.address1.trim() || !agree) {
       setError(t.checkout.required);
       return;
     }
     setError('');
     setBusy(true);
 
-    if (saveShipping) {
+    if (user && saveShipping) {
       await updateProfile({
         displayName: form.name,
         phone: form.phone,
@@ -178,7 +189,7 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
           : undefined;
 
     const res = await processPayment({
-      userId: user.uid,
+      userId: user?.uid ?? null,
       resolved,
       subtotal: sum.subtotal,
       shippingFee: sum.shipping,
@@ -186,6 +197,7 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
       customer: { name: form.name, phone: form.phone, email: form.email },
       shipping: { zip: form.zip, address1: form.address1, address2: form.address2, memo: form.memo },
       payMethod: mappedPayMethod,
+      easyPayProvider: mappedPayMethod === 'EASY_PAY' && !channelKeyOverride ? easyPayProvider : undefined,
       channelKeyOverride,
       fallbackPublic: shopConfig.portonePublic,
       checkoutSource: cart.checkoutSource,
@@ -203,7 +215,14 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
       <div className="absolute inset-0 bg-black/40" onClick={close} />
       <div className="relative bg-white w-full sm:max-w-4xl sm:rounded-2xl shadow-2xl flex flex-col max-h-full overflow-hidden">
         <div className="flex items-center justify-between px-6 h-16 border-b border-gray-200 shrink-0">
-          <h2 className="text-lg font-bold text-gray-900">{t.checkout.title}</h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-lg font-bold text-gray-900">{t.checkout.title}</h2>
+            {!user && (
+              <span className="px-2 py-0.5 rounded-md bg-gray-100 text-gray-600 text-[11px] font-semibold">
+                비회원 주문 가능
+              </span>
+            )}
+          </div>
           <button onClick={close} className="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-500" aria-label="close">
             <X className="w-5 h-5" />
           </button>
@@ -215,43 +234,55 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
           <form onSubmit={submit} className="flex-1 overflow-y-auto grid md:grid-cols-[1fr_340px]">
             <div className="p-6 space-y-7">
               {!user ? (
-                <div className="bg-brand-soft/60 border border-brand/25 rounded-2xl p-5 space-y-3.5">
-                  <div>
-                    <div className="text-sm font-bold text-gray-900">로그인 또는 간편인증 후 주문하기</div>
-                    <p className="text-xs text-gray-600 mt-1">
-                      아이디 로그인 또는 패스 · 카카오톡 · 네이버 · 토스 간편인증 후 주문하시면 배송 상태와 회원 등급 혜택이 안전하게 보관됩니다.
-                    </p>
-                    {authError && <p className="text-xs text-red-600 mt-1.5">{authError}</p>}
+                <div className="bg-brand-soft/50 border border-brand/20 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold text-gray-900">비회원 바로 주문 · 또는 회원 로그인</div>
+                      <p className="text-xs text-gray-600 mt-0.5">
+                        로그인 없이 아래 주문자·배송지 입력 후 바로 결제할 수 있습니다. 회원은 로그인 시 회원가 혜택이 적용됩니다.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openAuthModal('login')}
+                        disabled={authBusy}
+                        className="h-8 px-3 rounded-lg bg-brand text-white text-xs font-bold hover:bg-brand-dark inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        로그인
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openAuthModal('signup')}
+                        disabled={authBusy}
+                        className="h-8 px-3 rounded-lg border border-brand/40 bg-white text-brand-dark text-xs font-bold hover:bg-brand-soft inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        회원가입
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickAuth((v) => !v)}
+                        className="h-8 px-2.5 rounded-lg border border-gray-200 bg-white text-gray-600 text-xs font-semibold hover:bg-gray-50 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        간편로그인
+                        {showQuickAuth ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openAuthModal('login')}
-                      disabled={authBusy}
-                      className="h-10 px-4 rounded-xl bg-brand text-white text-xs font-bold hover:bg-brand-dark flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                    >
-                      <LogIn className="w-3.5 h-3.5" />
-                      아이디 로그인
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openAuthModal('signup')}
-                      disabled={authBusy}
-                      className="h-10 px-4 rounded-xl border border-brand/40 bg-white text-brand-dark text-xs font-bold hover:bg-brand-soft flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      회원가입
-                    </button>
-                  </div>
-                  <div className="pt-2 border-t border-brand/15 bg-white/80 rounded-xl p-3">
-                    <QuickAuthIconRows
-                      busy={authBusy}
-                      compact
-                      onSelectKorean={(p) => signInWithKoreanApp(p)}
-                      onSelectGoogle={() => signInWithGoogle()}
-                      onSelectApple={() => signInWithApple()}
-                    />
-                  </div>
+                  {authError && <p className="text-xs text-red-600">{authError}</p>}
+                  {showQuickAuth && (
+                    <div className="pt-2 border-t border-brand/15 bg-white/85 rounded-xl p-3">
+                      <QuickAuthIconRows
+                        busy={authBusy}
+                        compact
+                        onSelectKorean={(p) => signInWithKoreanApp(p)}
+                        onSelectGoogle={() => signInWithGoogle()}
+                        onSelectApple={() => signInWithApple()}
+                      />
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-4 py-3 flex items-center justify-between gap-2 text-xs text-emerald-900">
@@ -275,10 +306,10 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
               <section className="space-y-4">
                 <h3 className="text-sm font-bold text-gray-900">{t.checkout.orderer}</h3>
                 <div className="grid sm:grid-cols-2 gap-4">
-                  <Field label={t.checkout.name} required><input className={inputCls} value={form.name} onChange={set('name')} autoComplete="name" /></Field>
+                  <Field label={t.checkout.name} required><input className={inputCls} value={form.name} onChange={set('name')} autoComplete="name" placeholder="홍길동" /></Field>
                   <Field label={t.checkout.phone} required><input className={inputCls} value={form.phone} onChange={set('phone')} inputMode="tel" autoComplete="tel" placeholder="010-0000-0000" /></Field>
                 </div>
-                <Field label={t.checkout.email} required><input className={inputCls} type="email" value={form.email} onChange={set('email')} autoComplete="email" /></Field>
+                <Field label={t.checkout.email} required><input className={inputCls} type="email" value={form.email} onChange={set('email')} autoComplete="email" placeholder="example@email.com" /></Field>
               </section>
 
               <section className="space-y-4">
@@ -292,11 +323,11 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
                   )}
                 </div>
                 <div className="grid grid-cols-[140px_1fr] gap-4">
-                  <Field label={t.checkout.zip} required><input className={inputCls} value={form.zip} onChange={set('zip')} inputMode="numeric" autoComplete="postal-code" /></Field>
-                  <Field label={t.checkout.address1} required><input className={inputCls} value={form.address1} onChange={set('address1')} autoComplete="address-line1" /></Field>
+                  <Field label={t.checkout.zip} required><input className={inputCls} value={form.zip} onChange={set('zip')} inputMode="numeric" autoComplete="postal-code" placeholder="08242" /></Field>
+                  <Field label={t.checkout.address1} required><input className={inputCls} value={form.address1} onChange={set('address1')} autoComplete="address-line1" placeholder="도로명 또는 지번 주소" /></Field>
                 </div>
-                <Field label={t.checkout.address2}><input className={inputCls} value={form.address2} onChange={set('address2')} autoComplete="address-line2" /></Field>
-                <Field label={t.checkout.memo}><input className={inputCls} value={form.memo} onChange={set('memo')} /></Field>
+                <Field label={t.checkout.address2}><input className={inputCls} value={form.address2} onChange={set('address2')} autoComplete="address-line2" placeholder="동·호수 등 상세 주소" /></Field>
+                <Field label={t.checkout.memo}><input className={inputCls} value={form.memo} onChange={set('memo')} placeholder="문 앞에 놓아주세요" /></Field>
               </section>
 
               <section className="space-y-3">
@@ -307,7 +338,7 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
                       type="button"
                       key={m}
                       onClick={() => setPayOption(m)}
-                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors ${payOption === m ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
+                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors cursor-pointer ${payOption === m ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
                     >
                       {t.checkout.methods[m]}
                     </button>
@@ -316,21 +347,34 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
                     <button
                       type="button"
                       onClick={() => setPayOption('TOSS')}
-                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors ${payOption === 'TOSS' ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
+                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors cursor-pointer ${payOption === 'TOSS' ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
                     >
-                      토스페이
-                    </button>
-                  )}
-                  {config?.paycoChannelKey && (
-                    <button
-                      type="button"
-                      onClick={() => setPayOption('PAYCO')}
-                      className={`h-12 rounded-lg border text-sm font-semibold transition-colors ${payOption === 'PAYCO' ? 'border-brand bg-brand-soft text-brand-dark' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}
-                    >
-                      페이코 (PAYCO)
+                      토스페이먼츠
                     </button>
                   )}
                 </div>
+
+                {payOption === 'EASY_PAY' && (
+                  <div className="rounded-xl bg-gray-50 border border-gray-200 p-3 space-y-2">
+                    <div className="text-xs font-semibold text-gray-600">간편결제 수단 선택 (KG이니시스)</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {EASY_PAY_PROVIDERS.map((p) => (
+                        <button
+                          key={p.value}
+                          type="button"
+                          onClick={() => setEasyPayProvider(p.value)}
+                          className={`h-9 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                            easyPayProvider === p.value
+                              ? 'border-brand bg-brand text-white'
+                              : 'border-gray-200 bg-white text-gray-700 hover:border-brand/50'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </section>
             </div>
 
@@ -345,10 +389,10 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-medium text-gray-900 line-clamp-2">{displayName(l.product, lang)}</p>
                       <p className="text-[11px] text-gray-400 tabular-nums">
-                        {isMember && l.unitPrice < l.product.price && (
+                        {Boolean(user) && isMember && l.unitPrice < l.product.price && (
                           <span className="line-through mr-1">{formatKRW(l.product.price)}</span>
                         )}
-                        <span className={isMember && l.unitPrice < l.product.price ? 'text-brand-dark font-semibold' : ''}>
+                        <span className={Boolean(user) && isMember && l.unitPrice < l.product.price ? 'text-brand-dark font-semibold' : ''}>
                           {formatKRW(l.unitPrice)}
                         </span>{' '}
                         × {l.qty}
@@ -361,8 +405,8 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
               <div className="space-y-2 text-sm border-t border-gray-200 pt-4">
                 <div className="flex justify-between text-xs text-gray-500">
                   <span>적용 가격 자격</span>
-                  <span className={isMember ? 'font-bold text-brand-dark' : 'font-medium text-gray-700'}>
-                    {pricingRule.appliedLabel}
+                  <span className={Boolean(user) && isMember ? 'font-bold text-brand-dark' : 'font-medium text-gray-700'}>
+                    {user ? pricingRule.appliedLabel : '비회원 (일반가)'}
                   </span>
                 </div>
                 <div className="flex justify-between text-gray-600"><span>{t.cart.subtotal}</span><span>{formatKRW(sum.subtotal)}</span></div>
@@ -378,12 +422,12 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
 
               <button
                 type="submit"
-                disabled={busy || resolved.length === 0 || !user}
-                className="mt-5 w-full h-14 rounded-xl bg-brand text-white font-bold hover:bg-brand-dark disabled:opacity-50 transition-colors"
+                disabled={busy || resolved.length === 0}
+                className="mt-5 w-full h-14 rounded-xl bg-brand text-white font-bold hover:bg-brand-dark disabled:opacity-50 transition-colors cursor-pointer"
               >
-                {!user ? '로그인 후 결제 가능' : busy ? t.checkout.processing : t.checkout.pay(formatKRW(sum.total))}
+                {busy ? t.checkout.processing : t.checkout.pay(formatKRW(sum.total))}
               </button>
-              <p className="text-[10px] text-gray-400 mt-3 text-center">Powered by Firebase & PortOne</p>
+              <p className="text-[10px] text-gray-400 mt-3 text-center">Powered by KG Inicis · PortOne V2</p>
             </aside>
           </form>
         )}

@@ -98,16 +98,7 @@ export default function App() {
     if (!new URLSearchParams(window.location.search).has('payment_redirect')) return;
     redirectHandledRef.current = true;
 
-    if (!userUid) {
-      window.history.replaceState(null, '', window.location.pathname);
-      setRedirectResult({
-        ok: false,
-        message: '결제 확인을 위해 Google 로그인 후 상단 "주문조회"에서 주문 상태를 확인해 주세요.',
-      });
-      return;
-    }
-
-    handlePaymentRedirect().then((r) => {
+    handlePaymentRedirect(Boolean(userUid)).then((r) => {
       if (!r) return;
       if (r.ok) {
         try {

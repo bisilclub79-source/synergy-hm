@@ -153,7 +153,7 @@ export async function getLiveSeoData(): Promise<{
   return { seo, shop: mergedShop };
 }
 
-async function fetchPublicProductsForSeo(): Promise<CatalogItem[]> {
+export async function fetchPublicProductsForSeo(): Promise<CatalogItem[]> {
   if (productsCache && Date.now() - productsCache.fetchedAt < PRODUCTS_TTL_MS) {
     return productsCache.items;
   }

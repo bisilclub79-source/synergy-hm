@@ -19,6 +19,7 @@ import { DEFAULT_SEO_SETTINGS, extractVerificationToken, sanitizeSeoSettings, sa
 import { isFirebaseStorageUrl, STORAGE_RULES_SNIPPET } from '../lib/firebaseStorage';
 import { FirebaseSyncPanel } from '../components/FirebaseSyncPanel';
 import { NumericInput } from '../components/NumericInput';
+import { launchInicisTestPayment } from '../lib/payment';
 
 const inputCls = 'w-full h-10 px-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
 const textareaCls = 'w-full p-3 rounded-lg border border-gray-300 text-sm bg-white outline-none focus:border-brand focus:ring-2 focus:ring-brand/20';
@@ -269,6 +270,28 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
       setMsg({ ok: res.ok, text: res.message });
     } catch (e: any) {
       setMsg({ ok: false, text: e?.message || 'PortOne 연결 테스트 중 오류가 발생했습니다.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runInicisTestPopup = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await launchInicisTestPayment({
+        storeId: portone.storeId,
+        channelKey: portone.channelKey,
+        payMethod: 'CARD',
+        customer: {
+          name: s.shop.ceo || '하라생활건강 심사테스트',
+          phone: s.shop.csPhone || '010-1234-5678',
+          email: s.shop.csEmail || 'cellclinic1@naver.com',
+        },
+      });
+      setMsg({ ok: res.ok, text: res.message });
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message || 'KG이니시스 테스트 결제창 호출 중 오류가 발생했습니다.' });
     } finally {
       setBusy(false);
     }
@@ -765,11 +788,64 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
             </span>
           </div>
 
+          {/* KG이니시스 PG 입점심사 테스트모드 준비 현황 */}
+          <div className="rounded-2xl border border-brand/30 bg-brand-soft/30 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-brand-dark uppercase tracking-wider">KG INICIS PG REVIEW CHECKLIST</div>
+                <h3 className="text-sm font-bold text-gray-900 mt-0.5">KG이니시스 입점심사 · 테스트모드 준비 현황</h3>
+              </div>
+              <button
+                type="button"
+                onClick={runInicisTestPopup}
+                disabled={busy || !portone.storeId || !portone.channelKey}
+                className="h-9 px-3.5 rounded-xl bg-gray-900 text-white text-xs font-bold hover:bg-black disabled:opacity-40 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                KG이니시스 테스트 결제창(1,000원) 호출 테스트
+              </button>
+            </div>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+              <div className={`rounded-xl border px-3 py-2 bg-white ${portone.storeId ? 'border-emerald-200' : 'border-amber-200'}`}>
+                <div className="text-[11px] text-gray-500">1. Store ID</div>
+                <div className={`font-bold mt-0.5 ${portone.storeId ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {portone.storeId ? '등록 완료' : '미입력'}
+                </div>
+              </div>
+              <div className={`rounded-xl border px-3 py-2 bg-white ${portone.channelKey ? 'border-emerald-200' : 'border-amber-200'}`}>
+                <div className="text-[11px] text-gray-500">2. KG이니시스 일반결제 채널</div>
+                <div className={`font-bold mt-0.5 ${portone.channelKey ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {portone.channelKey ? 'inicis_v2 연동됨' : '미입력'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-emerald-200 px-3 py-2 bg-white">
+                <div className="text-[11px] text-gray-500">3. 심사자 비회원 결제창</div>
+                <div className="font-bold mt-0.5 text-emerald-700">즉시 호출 가능</div>
+              </div>
+              <div className={`rounded-xl border px-3 py-2 bg-white ${portone.apiSecret ? 'border-emerald-200' : 'border-amber-200'}`}>
+                <div className="text-[11px] text-gray-500">4. V2 API Secret (서버 검증)</div>
+                <div className={`font-bold mt-0.5 ${portone.apiSecret ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {portone.apiSecret ? '설정 완료' : '입력 권장'}
+                </div>
+              </div>
+            </div>
+            <p className="text-[11px] text-gray-600 leading-relaxed">
+              • PG 심사자는 로그인 없이도 상품 상세/장바구니에서 <b>비회원 주문 → KG이니시스 테스트 결제창(INIpayTest)</b>을 PC(IFRAME)·모바일(REDIRECTION) 모두 호출할 수 있습니다.<br />
+              • KG이니시스 테스트 결제 건은 실제 카드·인증이 진행되더라도 <b>당일 23:00~23:50 사이 자동 취소</b>됩니다.<br />
+              • <b>본인인증 심사</b>도 함께 진행하는 경우, 포트원 콘솔에서 <b>KG이니시스 통합인증(테스트)</b> 채널을 추가해 아래 <b>통합 간편인증·본인인증 Channel Key</b>에 입력해 주세요.
+            </p>
+            {portone.paycoChannelKey && (
+              <div className="text-[11px] bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2">
+                참고: 페이코(PAYCO) <b>정기결제(AUTOPAY)</b> 채널키는 일반결제 창에서 사용할 수 없어 결제 화면에서 자동 제외되었습니다. 일반결제 채널이 아닌 경우 비워 두셔도 됩니다.
+              </div>
+            )}
+          </div>
+
           <div className="rounded-xl bg-gray-50 border border-gray-200 p-4 text-xs text-gray-600 space-y-1.5 leading-relaxed">
-            <div className="font-bold text-gray-800">포트원 콘솔(admin.portone.io)에서 채널 키 추가 방법</div>
-            <div>1. 왼쪽 메뉴 <b>결제 연동 → 연동 관리 → + 채널 추가</b>에서 <b>V2</b> 선택 후 기본 PG(KG이니시스 등) 채널을 추가합니다.</div>
-            <div>2. <b>토스페이</b>나 <b>페이코(PAYCO)</b>를 전용 버튼으로 추가하려면, 같은 화면에서 <b>+ 채널 추가</b>로 각각 채널(V2)을 더 만든 뒤 아래 추가 채널 키 칸에 붙여넣으세요.</div>
-            <div>3. <b>결제 연동 → 연동 정보</b> 화면의 <b>Store ID</b>와 <b>V2 API Secret</b>도 함께 입력하고 저장하세요.</div>
+            <div className="font-bold text-gray-800">포트원 콘솔(admin.portone.io)에서 KG이니시스 테스트 채널 확인 방법</div>
+            <div>1. <b>연동 정보 → 채널 관리 → 테스트</b>에서 <b>KG이니시스 (inicis_v2 / MID: INIpayTest · 일반결제)</b> 채널키를 복사해 아래 <b>기본 Channel Key</b>에 넣습니다.</div>
+            <div>2. <b>연동 정보 → 식별코드 · API Keys</b>에서 <b>Store ID</b>와 <b>V2 API Secret</b>을 복사해 입력하고 저장합니다. (결제 완료 후 서버 금액 검증에 사용)</div>
+            <div>3. 카드사·PG 심사 승인 후 실연동 MID가 발급되면, 포트원 콘솔에서 <b>실연동 채널</b>을 추가한 뒤 아래 <b>기본 Channel Key</b>만 실연동 키로 교체하면 즉시 실결제로 전환됩니다.</div>
           </div>
 
           {portone.fromEnv && (

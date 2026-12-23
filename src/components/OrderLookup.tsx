@@ -3,11 +3,14 @@ import {
   Award,
   Calendar,
   Edit3,
+  ExternalLink,
   LogIn,
   LogOut,
   MapPin,
+  Package,
   Phone,
   Save,
+  Search,
   ShieldCheck,
   Tag,
   User,
@@ -105,6 +108,20 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState('');
 
+  const [guestOrderId, setGuestOrderId] = useState('');
+  const [guestPhone, setGuestPhone] = useState('');
+  const [guestLookupBusy, setGuestLookupBusy] = useState(false);
+  const [guestLookupError, setGuestLookupError] = useState('');
+  const [guestOrder, setGuestOrder] = useState<{
+    orderId: string;
+    orderName: string;
+    status: string;
+    totalAmount: number;
+    createdAt: string;
+    items: { name: string; qty: number }[];
+    shipment: { courierName: string; trackingNo: string; url: string; shippedAt?: string } | null;
+  } | null>(null);
+
   const uid = user?.uid ?? null;
 
   useEffect(() => {
@@ -191,40 +208,153 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
         </div>
 
         {!user ? (
-          <div className="p-8 text-center space-y-4">
-            <div className="w-14 h-14 mx-auto rounded-full bg-brand-soft text-brand flex items-center justify-center">
-              <User className="w-7 h-7" />
+          <div className="flex-1 overflow-y-auto p-6 sm:p-7 space-y-6">
+            <div className="text-center space-y-3.5 pb-6 border-b border-gray-100">
+              <div className="w-12 h-12 mx-auto rounded-full bg-brand-soft text-brand flex items-center justify-center">
+                <User className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-gray-900">회원 로그인 · 개인정보 확인</h3>
+                <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                  로그인하시면 회원가 혜택, 개인 등급, 기본 배송지 및 회원 주문 내역을 확인하실 수 있습니다.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openAuthModal('login');
+                  }}
+                  disabled={authBusy}
+                  className="inline-flex items-center justify-center gap-2 h-10 px-5 rounded-xl bg-gray-900 text-white text-xs font-bold hover:bg-black disabled:opacity-50 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  로그인
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openAuthModal('signup');
+                  }}
+                  disabled={authBusy}
+                  className="inline-flex items-center justify-center h-10 px-5 rounded-xl border border-gray-300 text-gray-800 text-xs font-bold hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
+                >
+                  회원가입
+                </button>
+              </div>
             </div>
-            <div>
-              <h3 className="text-lg font-bold text-gray-900">로그인하고 회원 정보를 확인하세요</h3>
-              <p className="text-sm text-gray-500 mt-1.5 leading-relaxed">
-                아이디 로그인 또는 Google · Apple(아이폰) 간편로그인으로 가입일, 개인 회원등급, 기본 배송지 주소정보를 관리할 수 있습니다.
-              </p>
-            </div>
-            <div className="flex items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  openAuthModal('login');
+
+            {/* 비회원 주문 · 배송 조회 */}
+            <div className="space-y-3">
+              <div className="flex items-center gap-1.5 text-sm font-bold text-gray-900">
+                <Package className="w-4 h-4 text-brand" />
+                <span>비회원 주문 · 배송 조회</span>
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setGuestLookupError('');
+                  setGuestOrder(null);
+                  setGuestLookupBusy(true);
+                  try {
+                    const res = await fetch('/api/orders/lookup', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ orderId: guestOrderId.trim(), phone: guestPhone.trim() }),
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                      setGuestLookupError(data?.error || '일치하는 주문을 찾을 수 없습니다.');
+                    } else {
+                      setGuestOrder(data);
+                    }
+                  } catch {
+                    setGuestLookupError('주문 조회 중 네트워크 오류가 발생했습니다.');
+                  } finally {
+                    setGuestLookupBusy(false);
+                  }
                 }}
-                disabled={authBusy}
-                className="inline-flex items-center justify-center gap-2 h-11 px-6 rounded-xl bg-gray-900 text-white text-sm font-bold hover:bg-black disabled:opacity-50 cursor-pointer"
+                className="rounded-2xl border border-gray-200 bg-gray-50/70 p-4 space-y-3"
               >
-                <LogIn className="w-4 h-4" />
-                로그인
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  openAuthModal('signup');
-                }}
-                disabled={authBusy}
-                className="inline-flex items-center justify-center h-11 px-6 rounded-xl border border-gray-300 text-gray-800 text-sm font-bold hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
-              >
-                회원가입
-              </button>
+                <div className="grid sm:grid-cols-2 gap-2.5">
+                  <label className="block">
+                    <span className="block text-[11px] font-semibold text-gray-600 mb-1">주문번호</span>
+                    <input
+                      className={inputCls}
+                      value={guestOrderId}
+                      onChange={(e) => setGuestOrderId(e.target.value)}
+                      placeholder="ord-..."
+                      required
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="block text-[11px] font-semibold text-gray-600 mb-1">주문자 휴대폰 번호</span>
+                    <input
+                      className={inputCls}
+                      value={guestPhone}
+                      onChange={(e) => setGuestPhone(e.target.value)}
+                      placeholder="010-0000-0000"
+                      required
+                    />
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  disabled={guestLookupBusy}
+                  className="w-full h-10 rounded-xl bg-brand text-white text-xs font-bold hover:bg-brand-dark disabled:opacity-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  {guestLookupBusy ? '조회 중…' : '비회원 주문 조회'}
+                </button>
+                {guestLookupError && (
+                  <p className="text-xs text-red-600 font-medium">{guestLookupError}</p>
+                )}
+              </form>
+
+              {guestOrder && (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-gray-900">{guestOrder.orderId}</span>
+                    <span className="px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-700 font-bold">
+                      {guestOrder.status}
+                    </span>
+                  </div>
+                  <div className="text-gray-800 font-semibold">{guestOrder.orderName}</div>
+                  <div className="flex justify-between text-gray-600">
+                    <span>결제 금액</span>
+                    <span className="font-bold text-gray-900 tabular-nums">{formatKRW(guestOrder.totalAmount)}</span>
+                  </div>
+                  {guestOrder.items?.length > 0 && (
+                    <ul className="pt-2 border-t border-emerald-200/60 space-y-1 text-gray-600">
+                      {guestOrder.items.map((it, idx) => (
+                        <li key={idx} className="flex justify-between">
+                          <span className="truncate pr-2">{it.name}</span>
+                          <span className="shrink-0 tabular-nums">× {it.qty}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {guestOrder.shipment && (
+                    <div className="pt-2 border-t border-emerald-200/60 flex items-center justify-between gap-2">
+                      <span className="text-gray-700">
+                        {guestOrder.shipment.courierName} · <b className="font-mono">{guestOrder.shipment.trackingNo}</b>
+                      </span>
+                      {guestOrder.shipment.url && (
+                        <a
+                          href={guestOrder.shipment.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-brand-dark font-bold hover:underline"
+                        >
+                          배송추적 <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         ) : (

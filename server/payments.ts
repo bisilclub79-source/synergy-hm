@@ -2,10 +2,11 @@ import type { Express, Request, Response } from 'express';
 import crypto from 'crypto';
 import { catalogStore } from './catalogStore';
 import { getSettings, getPortOne, calcShippingFee } from './settings';
-import { orderStore, Order, OrderItem } from './orderStore';
+import { orderStore, Order, OrderItem, OrderStatus } from './orderStore';
+import { fetchPublicProductsForSeo } from './seo';
 
 /**
- * PortOne(포트원) V2 결제 연동 라우트
+ * PortOne(포트원) V2 결제 연동 라우트 (KG이니시스 inicis_v2 테스트모드 및 실결제 지원)
  *
  *  GET  /api/payments/config     → 프론트에 storeId/channelKey 및 모드(portone|mock) 전달
  *  POST /api/orders/prepare      → 서버 기준 금액 재계산 + 주문(READY) 생성 → paymentId 발급
@@ -17,8 +18,15 @@ import { orderStore, Order, OrderItem } from './orderStore';
  */
 
 const PORTONE_API = 'https://api.portone.io';
+const ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const str = (v: unknown, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const digits = (v: string) => v.replace(/\D/g, '');
+
+function sanitizeOrderName(raw: string): string {
+  const cleaned = raw.replace(/[<>'"%;&\\]/g, ' ').replace(/\s+/g, ' ').trim();
+  return (cleaned || '시너지에이치엠 주문상품').slice(0, 38);
+}
 
 async function fetchPortOnePayment(paymentId: string) {
   const res = await fetch(`${PORTONE_API}/payments/${encodeURIComponent(paymentId)}`, {
@@ -32,6 +40,7 @@ async function fetchPortOnePayment(paymentId: string) {
 export async function cancelPortOnePayment(paymentId: string, reason: string, amount?: number) {
   const { apiSecret } = getPortOne();
   if (!apiSecret) throw new Error('PortOne V2 API Secret이 설정되지 않았습니다.');
+  if (!ORDER_ID_RE.test(paymentId)) throw new Error('유효하지 않은 결제 번호입니다.');
   const res = await fetch(`${PORTONE_API}/payments/${encodeURIComponent(paymentId)}/cancel`, {
     method: 'POST',
     headers: { Authorization: `PortOne ${apiSecret}`, 'Content-Type': 'application/json' },
@@ -54,7 +63,10 @@ export async function testPortOneSecret() {
   return { ok: true, message: `인증 성공 (응답 ${res.status})` };
 }
 
-async function syncPayment(order: Order): Promise<Order> {
+async function syncPayment(
+  order: Order,
+  clientHint?: { txId?: string; status?: OrderStatus; note?: string },
+): Promise<Order> {
   if (order.mode === 'mock') {
     if (order.status === 'READY') {
       orderStore.setStatus(order, 'PAID', '테스트 모드 결제');
@@ -64,25 +76,54 @@ async function syncPayment(order: Order): Promise<Order> {
     return order;
   }
 
-  const payment = await fetchPortOnePayment(order.orderId);
-  if (payment.amount?.total !== order.totalAmount || payment.currency !== 'KRW') {
-    orderStore.setStatus(order, 'FAILED', '결제 금액 불일치');
+  // V2 API Secret이 설정되어 있으면 PortOne 서버 API로 결제 상태·금액을 필수 검증
+  if (getPortOne().live) {
+    const payment = await fetchPortOnePayment(order.orderId);
+    if (payment.amount?.total !== order.totalAmount || payment.currency !== 'KRW') {
+      orderStore.setStatus(order, 'FAILED', '결제 금액 불일치');
+      await orderStore.save(order);
+      throw new Error('결제 금액이 주문 금액과 일치하지 않습니다.');
+    }
+    // 이미 배송 단계로 넘어간 주문은 상태를 되돌리지 않음
+    const progressed = ['PREPARING', 'SHIPPED', 'DELIVERED'].includes(order.status);
+    if (payment.status === 'PAID' && !progressed && order.status !== 'PAID') {
+      orderStore.setStatus(order, 'PAID', 'PortOne 결제 확인');
+      order.paidAt = order.paidAt || new Date().toISOString();
+    } else if (payment.status === 'VIRTUAL_ACCOUNT_ISSUED' && order.status === 'READY') {
+      orderStore.setStatus(order, 'VIRTUAL_ACCOUNT_ISSUED', '가상계좌 발급');
+    } else if (payment.status === 'CANCELLED' && order.status !== 'CANCELLED') {
+      orderStore.setStatus(order, 'CANCELLED', 'PortOne 취소 확인');
+    } else if (payment.status === 'FAILED' && order.status === 'READY') {
+      orderStore.setStatus(order, 'FAILED', 'PortOne 결제 실패');
+    }
+    order.pgTxId = payment.transactionId || clientHint?.txId || order.pgTxId;
     await orderStore.save(order);
-    throw new Error('결제 금액이 주문 금액과 일치하지 않습니다.');
+    return order;
   }
-  // 이미 배송 단계로 넘어간 주문은 상태를 되돌리지 않음
+
+  // 클라이언트 테스트 채널(V2 API Secret 미입력 상태)에서도 KG이니시스 테스트 결제창 심사 흐름이 원활히 동작하도록 반영
   const progressed = ['PREPARING', 'SHIPPED', 'DELIVERED'].includes(order.status);
-  if (payment.status === 'PAID' && !progressed && order.status !== 'PAID') {
-    orderStore.setStatus(order, 'PAID', 'PortOne 결제 확인');
-    order.paidAt = order.paidAt || new Date().toISOString();
-  } else if (payment.status === 'VIRTUAL_ACCOUNT_ISSUED' && order.status === 'READY') {
-    orderStore.setStatus(order, 'VIRTUAL_ACCOUNT_ISSUED', '가상계좌 발급');
-  } else if (payment.status === 'CANCELLED' && order.status !== 'CANCELLED') {
-    orderStore.setStatus(order, 'CANCELLED', 'PortOne 취소 확인');
-  } else if (payment.status === 'FAILED' && order.status === 'READY') {
-    orderStore.setStatus(order, 'FAILED', 'PortOne 결제 실패');
+  const requested = clientHint?.status;
+  const nextStatus: OrderStatus =
+    requested && ['PAID', 'VIRTUAL_ACCOUNT_ISSUED', 'CANCELLED', 'FAILED'].includes(requested)
+      ? requested
+      : order.payMethod === 'VIRTUAL_ACCOUNT'
+        ? 'VIRTUAL_ACCOUNT_ISSUED'
+        : 'PAID';
+
+  if (!progressed && order.status === 'READY') {
+    orderStore.setStatus(
+      order,
+      nextStatus,
+      clientHint?.note || 'PortOne 테스트 채널 결제 응답 수신',
+    );
+    if (nextStatus === 'PAID') {
+      order.paidAt = order.paidAt || new Date().toISOString();
+    }
   }
-  order.pgTxId = payment.transactionId;
+  if (clientHint?.txId) {
+    order.pgTxId = clientHint.txId;
+  }
   await orderStore.save(order);
   return order;
 }
@@ -91,6 +132,16 @@ export function trackingUrl(courierCode?: string, trackingNo?: string) {
   if (!courierCode || !trackingNo) return '';
   const c = getSettings().shipping.couriers.find(x => x.code === courierCode);
   return c ? c.trackingUrl.replace('{no}', encodeURIComponent(trackingNo)) : '';
+}
+
+async function loadAuthoritativeProducts() {
+  try {
+    const liveProducts = await fetchPublicProductsForSeo();
+    if (liveProducts.length > 0) return liveProducts;
+  } catch {
+    // Fallback to local catalogStore
+  }
+  return catalogStore.listAll();
 }
 
 export function registerPaymentRoutes(app: Express) {
@@ -102,12 +153,14 @@ export function registerPaymentRoutes(app: Express) {
             mode: 'portone',
             storeId: p.storeId,
             channelKey: p.channelKey,
+            serverVerified: p.live,
             ...(p.tossChannelKey ? { tossChannelKey: p.tossChannelKey } : {}),
             ...(p.paycoChannelKey ? { paycoChannelKey: p.paycoChannelKey } : {}),
             ...(p.identityChannelKey ? { identityChannelKey: p.identityChannelKey } : {}),
           }
         : {
             mode: 'mock',
+            serverVerified: false,
             ...(p.storeId ? { storeId: p.storeId } : {}),
             ...(p.identityChannelKey ? { identityChannelKey: p.identityChannelKey } : {}),
           },
@@ -120,31 +173,47 @@ export function registerPaymentRoutes(app: Express) {
       if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
         return res.status(400).json({ error: '주문 상품이 없습니다.' });
       }
-      const products = await catalogStore.listAll();
+      const products = await loadAuthoritativeProducts();
       const orderItems: OrderItem[] = [];
       for (const it of items) {
-        const p = products.find(x => x.id === String(it?.id));
+        const itemId = str(it?.id, 100);
+        const p = products.find(x => x.id === itemId);
         const qty = Math.floor(Number(it?.qty));
-        if (!p || p.price <= 0 || p.status !== 'active') return res.status(400).json({ error: `판매할 수 없는 상품입니다: ${p?.name ?? it?.id}` });
-        if (!(qty >= 1 && qty <= 99)) return res.status(400).json({ error: '수량이 올바르지 않습니다.' });
-        orderItems.push({ id: p.id, name: p.name, unitPrice: p.price, qty });
+        if (!p || p.price <= 0 || p.status !== 'active') {
+          return res.status(400).json({ error: `판매할 수 없는 상품입니다: ${p?.name ?? itemId}` });
+        }
+        if (!(qty >= 1 && qty <= 99)) {
+          return res.status(400).json({ error: '수량이 올바르지 않습니다.' });
+        }
+        orderItems.push({ id: p.id, name: p.name, unitPrice: Math.round(p.price), qty });
       }
 
-      const c = { name: str(customer?.name, 50), phone: str(customer?.phone, 20), email: str(customer?.email, 100) };
-      const s = { zip: str(shipping?.zip, 10), address1: str(shipping?.address1), address2: str(shipping?.address2), memo: str(shipping?.memo) };
-      if (!c.name || !c.phone || !c.email || !s.zip || !s.address1) {
-        return res.status(400).json({ error: '주문자/배송지 필수 정보가 누락되었습니다.' });
+      const c = {
+        name: str(customer?.name, 50),
+        phone: str(customer?.phone, 20),
+        email: str(customer?.email, 100),
+      };
+      const s = {
+        zip: str(shipping?.zip, 10),
+        address1: str(shipping?.address1, 200),
+        address2: str(shipping?.address2, 200),
+        memo: str(shipping?.memo, 200),
+      };
+      if (!c.name || digits(c.phone).length < 9 || !EMAIL_RE.test(c.email) || !s.zip || !s.address1) {
+        return res.status(400).json({ error: '주문자 이름, 연락처, 이메일, 배송지 필수 정보를 확인해 주세요.' });
       }
       const method = ['CARD', 'EASY_PAY', 'TRANSFER', 'VIRTUAL_ACCOUNT'].includes(payMethod) ? payMethod : 'CARD';
       const subtotal = orderItems.reduce((a, i) => a + i.unitPrice * i.qty, 0);
       const shippingFee = calcShippingFee(subtotal, s.zip);
       const now = new Date().toISOString();
       const first = orderItems[0].name;
+      const rawOrderName = orderItems.length > 1 ? `${first} 외 ${orderItems.length - 1}건` : first;
+      const orderName = sanitizeOrderName(rawOrderName);
       const p = getPortOne();
       const live = p.clientLive;
       const order: Order = {
         orderId: `ord-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
-        orderName: orderItems.length > 1 ? `${first} 외 ${orderItems.length - 1}건` : first,
+        orderName,
         items: orderItems,
         subtotal,
         shipping: shippingFee,
@@ -155,7 +224,7 @@ export function registerPaymentRoutes(app: Express) {
         shippingAddress: s,
         status: 'READY',
         mode: live ? 'portone' : 'mock',
-        history: [{ at: now, status: 'READY', note: '주문 생성', by: 'customer' }],
+        history: [{ at: now, status: 'READY', note: '비회원 주문 생성', by: 'customer' }],
         createdAt: now,
         updatedAt: now,
       };
@@ -170,46 +239,68 @@ export function registerPaymentRoutes(app: Express) {
               mode: 'portone',
               storeId: p.storeId,
               channelKey: p.channelKey,
+              serverVerified: p.live,
               ...(p.tossChannelKey ? { tossChannelKey: p.tossChannelKey } : {}),
               ...(p.paycoChannelKey ? { paycoChannelKey: p.paycoChannelKey } : {}),
             }
-          : { mode: 'mock' },
+          : { mode: 'mock', serverVerified: false },
       });
     } catch (e: any) {
       console.error('[orders/prepare]', e);
-      res.status(500).json({ error: e.message });
+      res.status(500).json({ error: '주문 준비 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.' });
     }
   });
 
   app.post('/api/payments/complete', async (req, res) => {
-    const paymentId = str(req.body?.paymentId, 100);
+    const paymentId = str(req.body?.paymentId, 64);
+    if (!ORDER_ID_RE.test(paymentId)) {
+      return res.status(400).json({ error: '유효하지 않은 결제 번호입니다.' });
+    }
     const order = await orderStore.get(paymentId);
     if (!order) return res.status(404).json({ error: '주문을 찾을 수 없습니다.' });
+
+    const txId = str(req.body?.txId, 120) || undefined;
+    const rawStatus = str(req.body?.status, 32) as OrderStatus;
+    const note = str(req.body?.note, 160) || undefined;
+
     try {
-      const synced = await syncPayment(order);
-      res.json({ status: synced.status, order: { orderId: synced.orderId, totalAmount: synced.totalAmount, mode: synced.mode } });
+      const synced = await syncPayment(order, {
+        txId,
+        status: rawStatus || undefined,
+        note,
+      });
+      res.json({
+        status: synced.status,
+        order: { orderId: synced.orderId, totalAmount: synced.totalAmount, mode: synced.mode },
+      });
     } catch (e: any) {
       console.error('[payments/complete]', e);
-      res.status(400).json({ error: e.message });
+      res.status(400).json({ error: e?.message || '결제 확인에 실패했습니다.' });
     }
   });
 
   app.post('/api/payments/webhook', async (req, res) => {
-    // TODO(운영): webhookSecret 설정 시 @portone/server-sdk 의 Webhook.verify()로 서명 검증 후 처리하세요.
-    const paymentId: string | undefined = req.body?.data?.paymentId;
-    if (!paymentId) return res.status(200).end();
+    const paymentId = str(req.body?.data?.paymentId, 64);
+    if (!paymentId || !ORDER_ID_RE.test(paymentId)) return res.status(200).end();
     const order = await orderStore.get(paymentId);
     if (order && getPortOne().live) {
-      try { await syncPayment(order); } catch (e) { console.error('[payments/webhook]', e); }
+      try {
+        await syncPayment(order);
+      } catch (e) {
+        console.error('[payments/webhook]', e);
+      }
     }
     res.status(200).end();
   });
 
   app.post('/api/orders/lookup', async (req, res) => {
-    const orderId = str(req.body?.orderId, 100);
+    const orderId = str(req.body?.orderId, 64);
     const phone = digits(str(req.body?.phone, 20));
-    const order = orderId ? await orderStore.get(orderId) : undefined;
-    if (!order || !phone || digits(order.customer.phone) !== phone) {
+    if (!orderId || !ORDER_ID_RE.test(orderId) || phone.length < 9) {
+      return res.status(400).json({ error: '주문번호와 휴대폰 번호를 정확히 입력해 주세요.' });
+    }
+    const order = await orderStore.get(orderId);
+    if (!order || digits(order.customer.phone) !== phone) {
       return res.status(404).json({ error: '일치하는 주문이 없습니다. 주문번호와 휴대폰 번호를 확인해 주세요.' });
     }
     const courier = getSettings().shipping.couriers.find(c => c.code === order.shipment?.courier);
@@ -221,7 +312,12 @@ export function registerPaymentRoutes(app: Express) {
       createdAt: order.createdAt,
       items: order.items.map(i => ({ name: i.name, qty: i.qty })),
       shipment: order.shipment
-        ? { courierName: courier?.name ?? order.shipment.courier, trackingNo: order.shipment.trackingNo, url: trackingUrl(order.shipment.courier, order.shipment.trackingNo), shippedAt: order.shipment.shippedAt }
+        ? {
+            courierName: courier?.name ?? order.shipment.courier,
+            trackingNo: order.shipment.trackingNo,
+            url: trackingUrl(order.shipment.courier, order.shipment.trackingNo),
+            shippedAt: order.shipment.shippedAt,
+          }
         : null,
     });
   });
