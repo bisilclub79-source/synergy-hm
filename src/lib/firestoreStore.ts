@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -33,10 +34,16 @@ import {
   type PortOnePublicConfig,
   type PricingDisplaySettings,
   type SeoSettings,
+  type ShippingAddress,
   type StoreFaq,
   type UserProfile,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  trackBatchShipments,
+  trackSingleShipment,
+  type TrackingLookupResult,
+} from './trackingClient';
 import {
   deleteStorageImage,
   isFirebaseStorageUrl,
@@ -46,7 +53,10 @@ import {
 import {
   clampDiscountRate,
   DEFAULT_PRICING_DISPLAY,
+  normalizeMembershipTier,
   sanitizePricingOverride,
+  sanitizeProductTierPricing,
+  sanitizeTierRulesMap,
 } from './pricing';
 import { DEFAULT_SEO_SETTINGS, sanitizeSeoSettings } from './seo';
 
@@ -224,6 +234,7 @@ function buildProductFields(input: Partial<CatalogItem>, id: string) {
     input.exposedMemberPriceType === 'rate' || input.exposedMemberPriceType === 'price'
       ? input.exposedMemberPriceType
       : 'common';
+  const tierPricing = sanitizeProductTierPricing(input.tierPricing);
 
   return {
     id,
@@ -234,6 +245,7 @@ function buildProductFields(input: Partial<CatalogItem>, id: string) {
     exposedMemberPriceType,
     exposedMemberPrice: Math.round(num(input.exposedMemberPrice, 0, 100000000)),
     exposedMemberDiscountRate: clampDiscountRate(input.exposedMemberDiscountRate ?? 0),
+    ...(tierPricing ? { tierPricing } : {}),
     category,
     legalType,
     status,
@@ -304,6 +316,7 @@ function docToCatalogItem(raw: Record<string, any>): CatalogItem {
         : 'common',
     exposedMemberPrice: Number(raw.exposedMemberPrice || 0),
     exposedMemberDiscountRate: clampDiscountRate(raw.exposedMemberDiscountRate ?? 0),
+    tierPricing: sanitizeProductTierPricing(raw.tierPricing),
     category: raw.category || 'Core Nutrition',
     legalType: raw.legalType || 'unverified',
     status: raw.status || 'active',
@@ -375,9 +388,10 @@ function sanitizePortOnePublic(raw?: Partial<PortOnePublicConfig> | null): PortO
 function sanitizePricingDisplay(raw?: Partial<PricingDisplaySettings> | null): PricingDisplaySettings {
   const guestView = raw?.guestView === 'both' ? 'both' : 'retail_only';
   const memberView = raw?.memberView === 'member_only' ? 'member_only' : 'both';
-  const memberPricingType = raw?.memberPricingType === 'discount_rate' ? 'discount_rate' : 'eagles';
-  const memberDiscountRate = clampDiscountRate(raw?.memberDiscountRate ?? 10);
-  return { guestView, memberView, memberPricingType, memberDiscountRate };
+  const tierRules = sanitizeTierRulesMap(raw?.tierRules);
+  const memberPricingType = raw?.memberPricingType === 'eagles' ? 'eagles' : 'discount_rate';
+  const memberDiscountRate = clampDiscountRate(raw?.memberDiscountRate ?? tierRules.basic.discountRate);
+  return { guestView, memberView, tierRules, memberPricingType, memberDiscountRate };
 }
 
 function normalizeShopSettings(data?: Partial<FullShopSettings>): FullShopSettings {
@@ -538,6 +552,7 @@ export async function saveProductFirestore(
       const { id: _ignore, ...updateFields } = fields;
       await updateDoc(prodRef, {
         ...updateFields,
+        tierPricing: fields.tierPricing ?? deleteField(),
         updatedAt: serverTimestamp(),
       });
     }
@@ -615,6 +630,7 @@ export async function updateProductPricesBatchAdmin(
     exposedMemberPriceType?: 'common' | 'rate' | 'price';
     exposedMemberPrice?: number;
     exposedMemberDiscountRate?: number;
+    tierPricing?: CatalogItem['tierPricing'];
   }[],
 ): Promise<number> {
   if (updates.length === 0) return 0;
@@ -627,12 +643,14 @@ export async function updateProductPricesBatchAdmin(
           u.exposedMemberPriceType === 'rate' || u.exposedMemberPriceType === 'price'
             ? u.exposedMemberPriceType
             : 'common';
+        const tierPricing = sanitizeProductTierPricing(u.tierPricing);
         batch.update(doc(db, 'products', u.id), {
           price: Math.round(num(u.price, 0, 100000000)),
           memberPrice: Math.round(num(u.memberPrice, 0, 100000000)),
           exposedMemberPriceType: expType,
           exposedMemberPrice: Math.round(num(u.exposedMemberPrice, 0, 100000000)),
           exposedMemberDiscountRate: clampDiscountRate(u.exposedMemberDiscountRate ?? 0),
+          tierPricing: tierPricing ?? deleteField(),
           updatedAt: serverTimestamp(),
         });
       }
@@ -829,6 +847,7 @@ export async function seedCatalogToFirestore(
             exposedMemberPriceType: existing?.exposedMemberPriceType ?? item.exposedMemberPriceType,
             exposedMemberPrice: existing?.exposedMemberPrice ?? item.exposedMemberPrice,
             exposedMemberDiscountRate: existing?.exposedMemberDiscountRate ?? item.exposedMemberDiscountRate,
+            tierPricing: existing?.tierPricing ?? item.tierPricing,
             status: existing?.status ?? item.status,
             sortOrder: existing?.sortOrder !== undefined ? Number(existing.sortOrder) : item.sortOrder,
             imageUrl: keepStorageUrl ? existing.imageUrl : item.imageUrl,
@@ -1181,7 +1200,7 @@ export async function createOrderFirestore(params: {
   payMethod: OrderRecord['payMethod'];
   customer: { name: string; phone: string; email: string };
   shippingAddress: { zip: string; address1: string; address2: string; memo: string };
-  status: 'READY' | 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED';
+  status: 'READY' | 'PREPARING' | 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED';
   mode: 'portone' | 'mock';
   pgTxId?: string;
   paidAt?: string;
@@ -1192,7 +1211,10 @@ export async function createOrderFirestore(params: {
     {
       at: nowIso,
       status: params.status,
-      note: params.status === 'PAID' ? '주문 및 결제 완료' : '주문 생성',
+      note:
+        params.status === 'PREPARING' || params.status === 'PAID'
+          ? '결제 완료 · 배송준비중'
+          : '주문 생성',
       by: 'customer' as const,
     },
   ];
@@ -1237,7 +1259,7 @@ export async function createOrderFirestore(params: {
 
 export async function finalizeCustomerOrderFirestore(
   orderId: string,
-  status: 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED' | 'FAILED' | 'CANCELLED',
+  status: 'PREPARING' | 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED' | 'FAILED' | 'CANCELLED',
   note: string,
   pgTxId?: string,
 ): Promise<{ totalAmount: number; status: OrderStatus } | null> {
@@ -1250,12 +1272,18 @@ export async function finalizeCustomerOrderFirestore(
     if (prev.status !== 'READY') {
       return { totalAmount, status: (prev.status as OrderStatus) || status };
     }
-    const resolvedStatus: 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED' | 'FAILED' | 'CANCELLED' =
-      status === 'PAID' && prev.payMethod === 'VIRTUAL_ACCOUNT' ? 'VIRTUAL_ACCOUNT_ISSUED' : status;
+    let resolvedStatus: 'PREPARING' | 'VIRTUAL_ACCOUNT_ISSUED' | 'FAILED' | 'CANCELLED';
+    if (status === 'PAID' || status === 'PREPARING') {
+      resolvedStatus = prev.payMethod === 'VIRTUAL_ACCOUNT' ? 'VIRTUAL_ACCOUNT_ISSUED' : 'PREPARING';
+    } else {
+      resolvedStatus = status;
+    }
     const nowIso = new Date().toISOString();
+    const resolvedNote =
+      resolvedStatus === 'PREPARING' ? `${note} · 배송준비중 자동 전환` : note;
     const history = [
       ...(Array.isArray(prev.history) ? prev.history : []),
-      { at: nowIso, status: resolvedStatus, note, by: 'system' },
+      { at: nowIso, status: resolvedStatus, note: resolvedNote, by: 'system' },
     ].slice(-50);
     const patch: Record<string, unknown> = {
       status: resolvedStatus,
@@ -1263,7 +1291,7 @@ export async function finalizeCustomerOrderFirestore(
       updatedAt: serverTimestamp(),
     };
     if (pgTxId) patch.pgTxId = s(pgTxId, 200);
-    if (resolvedStatus === 'PAID') patch.paidAt = nowIso;
+    if (resolvedStatus === 'PREPARING') patch.paidAt = nowIso;
     await updateDoc(doc(db, 'orders', orderId), patch);
     return { totalAmount, status: resolvedStatus };
   } catch (error) {
@@ -1302,6 +1330,8 @@ export async function updateOrderAdminFirestore(
     status?: OrderStatus;
     adminMemo?: string;
     note?: string;
+    historyItemNotes?: Record<number, string>;
+    newHistoryNote?: string;
     shipment?: { courier: string; trackingNo: string };
     cancel?: { reason: string };
   },
@@ -1314,28 +1344,62 @@ export async function updateOrderAdminFirestore(
     const cur = docToOrder(snap.data());
     const nowIso = new Date().toISOString();
 
-    const nextHistory = [...cur.history];
+    const nextHistory = cur.history.map((item, idx) => {
+      if (patch.historyItemNotes && idx in patch.historyItemNotes) {
+        const edited = s(patch.historyItemNotes[idx], 200);
+        return { ...item, ...(edited ? { note: edited } : { note: '' }) };
+      }
+      return item;
+    });
     let nextStatus: OrderStatus = cur.status;
     let nextShipment = cur.shipment ? { ...cur.shipment } : undefined;
     let nextCancel = cur.cancel;
 
     if (patch.shipment) {
       const courier = s(patch.shipment.courier, 50);
-      const trackingNo = s(patch.shipment.trackingNo, 60).replace(/\s/g, '');
+      const trackingNo = s(patch.shipment.trackingNo, 60).replace(/[\s-]/g, '');
       nextShipment = {
         ...(nextShipment ?? { courier: '', trackingNo: '' }),
         courier,
         trackingNo,
       };
-      if (courier && trackingNo && ['PAID', 'PREPARING'].includes(cur.status) && !patch.status) {
-        nextShipment.shippedAt = nextShipment.shippedAt || nowIso;
-        nextStatus = 'SHIPPED';
-        nextHistory.push({ at: nowIso, status: 'SHIPPED', note: `송장 등록 ${trackingNo}`, by: 'admin' });
+      if (courier && trackingNo && !patch.status && !patch.cancel) {
+        // 송장 입력 시 즉시 택배사 API를 조회하여 배송중 / 배송완료 상태를 자동 반영
+        const live = await trackSingleShipment(courier, trackingNo, true).catch(() => null);
+        if (live?.ok && live.derivedStatus === 'DELIVERED') {
+          nextShipment.shippedAt = nextShipment.shippedAt || live.shippedAt || nowIso;
+          nextShipment.deliveredAt = live.deliveredAt || nowIso;
+          if (cur.status !== 'DELIVERED') {
+            nextStatus = 'DELIVERED';
+            nextHistory.push({
+              at: nowIso,
+              status: 'DELIVERED',
+              note: `송장 등록(${trackingNo}) · 택배사 배달완료 자동 확인`,
+              by: 'admin',
+            });
+          }
+        } else if (['READY', 'VIRTUAL_ACCOUNT_ISSUED', 'PAID', 'PREPARING'].includes(cur.status)) {
+          nextShipment.shippedAt = nextShipment.shippedAt || live?.shippedAt || nowIso;
+          nextStatus = 'SHIPPED';
+          nextHistory.push({
+            at: nowIso,
+            status: 'SHIPPED',
+            note: `송장 등록 및 발송처리 (${trackingNo})`,
+            by: 'admin',
+          });
+        } else if (cur.status === 'SHIPPED' && cur.shipment?.trackingNo !== trackingNo) {
+          nextHistory.push({
+            at: nowIso,
+            status: 'SHIPPED',
+            note: `송장번호 수정 (${trackingNo})`,
+            by: 'admin',
+          });
+        }
       }
     }
 
     if (patch.cancel) {
-      const reason = s(patch.cancel.reason, 300) || '관리자 취소';
+      const reason = s(patch.cancel.reason, 300) || '관리자 취소/환불';
       nextCancel = { reason, at: nowIso, amount: cur.totalAmount };
       nextStatus = 'CANCELLED';
       nextHistory.push({ at: nowIso, status: 'CANCELLED', note: reason, by: 'admin' });
@@ -1344,6 +1408,16 @@ export async function updateOrderAdminFirestore(
       if (nextStatus === 'SHIPPED' && nextShipment && !nextShipment.shippedAt) nextShipment.shippedAt = nowIso;
       if (nextStatus === 'DELIVERED' && nextShipment) nextShipment.deliveredAt = nowIso;
       nextHistory.push({ at: nowIso, status: nextStatus, note: s(patch.note, 200) || undefined, by: 'admin' });
+    }
+
+    const extraHistoryNote = s(patch.newHistoryNote, 200);
+    if (extraHistoryNote && !patch.cancel) {
+      nextHistory.push({
+        at: nowIso,
+        status: nextStatus,
+        note: extraHistoryNote,
+        by: 'admin',
+      });
     }
 
     const updateBody: Record<string, unknown> = {
@@ -1376,7 +1450,7 @@ export async function bulkShipOrdersAdminFirestore(
 ): Promise<{ updated: number; orderIds: string[] }> {
   const done: string[] = [];
   for (const it of items) {
-    const trackingNo = it.trackingNo.replace(/\s/g, '');
+    const trackingNo = it.trackingNo.replace(/[\s-]/g, '');
     if (!it.orderId || !it.courier || !trackingNo) continue;
     await updateOrderAdminFirestore(it.orderId, {
       shipment: { courier: it.courier, trackingNo },
@@ -1384,6 +1458,222 @@ export async function bulkShipOrdersAdminFirestore(
     done.push(it.orderId);
   }
   return { updated: done.length, orderIds: done };
+}
+
+/**
+ * 고객 주문 셀프서비스 — 관리자가 송장번호를 등록하기 전까지만 배송지 변경 가능
+ */
+export async function updateCustomerOrderShippingFirestore(
+  orderId: string,
+  shippingAddress: ShippingAddress,
+  couriers?: Courier[],
+): Promise<OrderRecord> {
+  const path = `orders/${orderId}`;
+  const cleanAddr: ShippingAddress = {
+    zip: s(shippingAddress.zip, 20),
+    address1: s(shippingAddress.address1, 300),
+    address2: s(shippingAddress.address2, 300),
+    memo: s(shippingAddress.memo, 300),
+  };
+  if (!cleanAddr.zip || !cleanAddr.address1) {
+    throw new Error('우편번호와 기본 주소를 입력해 주세요.');
+  }
+
+  try {
+    const refDoc = doc(db, 'orders', orderId);
+    const snap = await getDoc(refDoc);
+    if (!snap.exists()) throw new Error('주문을 찾을 수 없습니다.');
+    const cur = docToOrder(snap.data(), couriers);
+    const hasTracking = Boolean(cur.shipment?.trackingNo?.trim());
+    if (hasTracking || !['READY', 'VIRTUAL_ACCOUNT_ISSUED', 'PAID', 'PREPARING'].includes(cur.status)) {
+      throw new Error('송장 등록(출고)이 완료되었거나 취소된 주문은 배송지를 변경할 수 없습니다.');
+    }
+    const nowIso = new Date().toISOString();
+    const nextHistory = [
+      ...cur.history,
+      { at: nowIso, status: cur.status, note: '고객 배송지 변경', by: 'customer' as const },
+    ].slice(-50);
+
+    await updateDoc(refDoc, {
+      shippingAddress: cleanAddr,
+      history: nextHistory,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...cur,
+      shippingAddress: cleanAddr,
+      history: nextHistory,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    if (error instanceof Error && (error.message.includes('송장') || error.message.includes('주소') || error.message.includes('주문을'))) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * 고객 주문 셀프서비스 — 관리자가 송장번호를 등록하기 전까지만 취소/환불 가능
+ */
+export async function cancelCustomerOrderFirestore(
+  orderId: string,
+  reason?: string,
+  couriers?: Courier[],
+): Promise<OrderRecord> {
+  const path = `orders/${orderId}`;
+  const cleanReason = s(reason, 300) || '고객 주문 취소/환불 요청';
+  try {
+    const refDoc = doc(db, 'orders', orderId);
+    const snap = await getDoc(refDoc);
+    if (!snap.exists()) throw new Error('주문을 찾을 수 없습니다.');
+    const cur = docToOrder(snap.data(), couriers);
+    const hasTracking = Boolean(cur.shipment?.trackingNo?.trim());
+    if (hasTracking || !['READY', 'VIRTUAL_ACCOUNT_ISSUED', 'PAID', 'PREPARING'].includes(cur.status)) {
+      throw new Error('송장 등록(출고)이 완료되었거나 이미 처리된 주문은 취소/환불할 수 없습니다.');
+    }
+    const nowIso = new Date().toISOString();
+    const nextCancel = { reason: cleanReason, at: nowIso, amount: cur.totalAmount };
+    const nextHistory = [
+      ...cur.history,
+      { at: nowIso, status: 'CANCELLED' as const, note: cleanReason, by: 'customer' as const },
+    ].slice(-50);
+
+    await updateDoc(refDoc, {
+      status: 'CANCELLED',
+      cancel: nextCancel,
+      history: nextHistory,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...cur,
+      status: 'CANCELLED',
+      cancel: nextCancel,
+      history: nextHistory,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    if (error instanceof Error && (error.message.includes('송장') || error.message.includes('주문을'))) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * 송장이 등록된 주문들을 택배사 API로 일괄 조회하여 배송중(SHIPPED) / 배송완료(DELIVERED) 상태를 Firestore에 자동 동기화
+ */
+export async function syncOrdersTrackingStatusFirestore(
+  orders: OrderRecord[],
+  actor: 'admin' | 'customer',
+  force = false,
+): Promise<{
+  orders: OrderRecord[];
+  trackingMap: Record<string, TrackingLookupResult>;
+  updatedCount: number;
+}> {
+  const candidates = orders.filter(
+    (o) =>
+      Boolean(o.shipment?.courier && o.shipment?.trackingNo?.trim()) &&
+      ['PAID', 'PREPARING', 'SHIPPED', 'DELIVERED'].includes(o.status),
+  );
+  if (candidates.length === 0) {
+    return { orders, trackingMap: {}, updatedCount: 0 };
+  }
+
+  const trackingMap = await trackBatchShipments(
+    candidates.map((o) => ({
+      orderId: o.orderId,
+      courier: o.shipment!.courier,
+      trackingNo: o.shipment!.trackingNo,
+    })),
+    force,
+  );
+
+  let updatedCount = 0;
+  const nextOrders = [...orders];
+
+  for (let idx = 0; idx < nextOrders.length; idx++) {
+    const o = nextOrders[idx];
+    const t = trackingMap[o.orderId];
+    if (!t || !t.ok || !o.shipment?.trackingNo) continue;
+
+    const nowIso = new Date().toISOString();
+    if (t.derivedStatus === 'DELIVERED' && o.status !== 'DELIVERED') {
+      // Customer rule permits SHIPPED -> DELIVERED; Admin rule permits PAID/PREPARING/SHIPPED -> DELIVERED
+      if (actor === 'customer' && o.status !== 'SHIPPED') continue;
+      const nextShipment = {
+        ...o.shipment,
+        shippedAt: o.shipment.shippedAt || t.shippedAt || nowIso,
+        deliveredAt: t.deliveredAt || nowIso,
+      };
+      const nextHistory = [
+        ...o.history,
+        {
+          at: nowIso,
+          status: 'DELIVERED' as const,
+          note: '택배사 배달완료 자동 추적 반영',
+          by: 'system' as const,
+        },
+      ].slice(-50);
+      try {
+        await updateDoc(doc(db, 'orders', o.orderId), {
+          status: 'DELIVERED',
+          shipment: nextShipment,
+          history: nextHistory,
+          updatedAt: serverTimestamp(),
+        });
+        nextOrders[idx] = {
+          ...o,
+          status: 'DELIVERED',
+          shipment: nextShipment,
+          history: nextHistory,
+          updatedAt: nowIso,
+        };
+        updatedCount++;
+      } catch {
+        // Ignore transient write conflict
+      }
+    } else if (
+      actor === 'admin' &&
+      t.derivedStatus === 'SHIPPED' &&
+      ['PAID', 'PREPARING'].includes(o.status)
+    ) {
+      const nextShipment = {
+        ...o.shipment,
+        shippedAt: o.shipment.shippedAt || t.shippedAt || nowIso,
+      };
+      const nextHistory = [
+        ...o.history,
+        {
+          at: nowIso,
+          status: 'SHIPPED' as const,
+          note: '택배사 집하/배송중 자동 추적 반영',
+          by: 'system' as const,
+        },
+      ].slice(-50);
+      try {
+        await updateDoc(doc(db, 'orders', o.orderId), {
+          status: 'SHIPPED',
+          shipment: nextShipment,
+          history: nextHistory,
+          updatedAt: serverTimestamp(),
+        });
+        nextOrders[idx] = {
+          ...o,
+          status: 'SHIPPED',
+          shipment: nextShipment,
+          history: nextHistory,
+          updatedAt: nowIso,
+        };
+        updatedCount++;
+      } catch {
+        // Ignore transient write conflict
+      }
+    }
+  }
+
+  return { orders: nextOrders, trackingMap, updatedCount };
 }
 
 // ── Admin Users / Customers Management (Admin-Only) ──
@@ -1397,10 +1687,11 @@ function docToUserProfile(id: string, d: Record<string, any>): UserProfile {
     displayName: String(d.displayName || d.memberId || '고객'),
     photoURL: d.photoURL || undefined,
     phone: String(d.phone || ''),
-    membershipStatus: d.membershipStatus === 'member' ? 'member' : 'guest',
+    membershipStatus: normalizeMembershipTier(d.membershipStatus),
     membershipNote: typeof d.membershipNote === 'string' ? d.membershipNote : undefined,
     membershipUpdatedAt: typeof d.membershipUpdatedAt === 'string' ? d.membershipUpdatedAt : undefined,
     pricingOverride: d.pricingOverride ? sanitizePricingOverride(d.pricingOverride) : undefined,
+    tierPopupSeen: Boolean(d.tierPopupSeen),
     shippingAddress: d.shippingAddress || undefined,
     cart: Array.isArray(d.cart) ? d.cart : [],
     createdAt: d.createdAt ? tsToIso(d.createdAt) : undefined,
@@ -1443,7 +1734,7 @@ export async function updateUserMembershipAdmin(
   pricingOverride?: CustomerPricingOverride;
 }> {
   const path = `users/${uid}`;
-  const membershipStatus: MembershipStatus = params.membershipStatus === 'member' ? 'member' : 'guest';
+  const membershipStatus: MembershipStatus = normalizeMembershipTier(params.membershipStatus);
   const membershipNote = s(params.membershipNote, 500);
   const membershipUpdatedAt = new Date().toISOString();
   const pricingOverride = params.pricingOverride
@@ -1486,7 +1777,7 @@ export async function bulkUpdateUsersMembershipAdmin(
           updatedAt: serverTimestamp(),
         };
         if (params.membershipStatus) {
-          patch.membershipStatus = params.membershipStatus === 'member' ? 'member' : 'guest';
+          patch.membershipStatus = normalizeMembershipTier(params.membershipStatus);
         }
         if (pricingOverride) {
           patch.pricingOverride = pricingOverride;

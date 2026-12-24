@@ -78,6 +78,7 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
     user,
     profile,
     isMember,
+    memberTier,
     openAuthModal,
     signInWithKoreanApp,
     signInWithGoogle,
@@ -99,10 +100,10 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
   const [result, setResult] = useState<PaymentResult | null>(null);
 
   const open = !!cart.checkoutLines;
-  const pricingRule = resolveEffectiveMemberRule(Boolean(user) && isMember, shopConfig.pricingDisplay);
+  const pricingRule = resolveEffectiveMemberRule(user ? memberTier : 'guest', shopConfig.pricingDisplay);
   const resolved = useMemo(
-    () => resolveLines(cart.checkoutLines ?? [], products, Boolean(user) && isMember, shopConfig.pricingDisplay),
-    [cart.checkoutLines, products, user, isMember, shopConfig.pricingDisplay],
+    () => resolveLines(cart.checkoutLines ?? [], products, user ? memberTier : 'guest', shopConfig.pricingDisplay),
+    [cart.checkoutLines, products, user, memberTier, shopConfig.pricingDisplay],
   );
   const sum = summarize(resolved, shopConfig.shipping, form.zip);
 
@@ -239,7 +240,7 @@ export function Checkout({ externalResult, onCloseResult }: CheckoutProps) {
                     <div>
                       <div className="text-sm font-bold text-gray-900">비회원 바로 주문 · 또는 회원 로그인</div>
                       <p className="text-xs text-gray-600 mt-0.5">
-                        로그인 없이 아래 주문자·배송지 입력 후 바로 결제할 수 있습니다. 회원은 로그인 시 회원가 혜택이 적용됩니다.
+                        로그인 없이 아래 주문자·배송지 입력 후 바로 결제할 수 있습니다. 회원가입 즉시 회원(베이직) 혜택이 적용됩니다.
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">

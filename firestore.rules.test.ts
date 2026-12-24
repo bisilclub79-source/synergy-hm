@@ -154,4 +154,21 @@ export const DIRTY_DOZEN_TESTS: SecurityTestCase[] = [
     },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Privilege Escalation: Non-admin self-assigning VIP tier on signup',
+    actor: { uid: 'user_new', email: 'newuser@example.com', email_verified: true },
+    operation: 'create',
+    path: 'users/user_new',
+    payload: {
+      uid: 'user_new',
+      email: 'newuser@example.com',
+      displayName: 'New User',
+      membershipStatus: 'vip',
+      createdAt: '__SERVER_TIMESTAMP__',
+      updatedAt: '__SERVER_TIMESTAMP__',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
 ];
+

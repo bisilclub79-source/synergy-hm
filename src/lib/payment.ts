@@ -214,7 +214,7 @@ function buildPortOneRequestPayload(params: {
 
 async function completeGuestOrderOnServer(
   paymentId: string,
-  extra?: { txId?: string; status?: 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED' | 'CANCELLED' | 'FAILED'; note?: string },
+  extra?: { txId?: string; status?: 'PREPARING' | 'PAID' | 'VIRTUAL_ACCOUNT_ISSUED' | 'CANCELLED' | 'FAILED'; note?: string },
 ): Promise<{ status: string; order: { orderId: string; totalAmount: number; mode: PaymentConfig['mode'] } }> {
   const res = await fetch('/api/payments/complete', {
     method: 'POST',
@@ -353,7 +353,7 @@ export async function processPayment(params: {
         return { ok: false, message: cancelMsg };
       }
 
-      const nextStatus = params.payMethod === 'VIRTUAL_ACCOUNT' ? 'VIRTUAL_ACCOUNT_ISSUED' : 'PAID';
+      const nextStatus = params.payMethod === 'VIRTUAL_ACCOUNT' ? 'VIRTUAL_ACCOUNT_ISSUED' : 'PREPARING';
       if (isGuest) {
         const completed = await completeGuestOrderOnServer(orderId, {
           txId: response.txId,
@@ -386,7 +386,7 @@ export async function processPayment(params: {
   try {
     if (isGuest) {
       const completed = await completeGuestOrderOnServer(orderId, {
-        status: 'PAID',
+        status: 'PREPARING',
         note: '테스트 시뮬레이션 결제 완료',
       });
       return {
@@ -397,7 +397,7 @@ export async function processPayment(params: {
         isGuest: true,
       };
     }
-    await finalizeCustomerOrderFirestore(orderId, 'PAID', '테스트 모드 결제 완료');
+    await finalizeCustomerOrderFirestore(orderId, 'PREPARING', '테스트 모드 결제 완료');
     return { ok: true, orderId, amount: authoritativeTotal, mode: 'mock', isGuest: false };
   } catch (e) {
     return { ok: false, message: (e as Error).message };
@@ -501,7 +501,7 @@ export async function handlePaymentRedirect(isLoggedIn: boolean): Promise<Paymen
     try {
       const completed = await completeGuestOrderOnServer(paymentId, {
         txId,
-        status: 'PAID',
+        status: 'PREPARING',
         note: '모바일 리다이렉트 비회원 결제 완료',
       });
       return {
@@ -517,7 +517,7 @@ export async function handlePaymentRedirect(isLoggedIn: boolean): Promise<Paymen
   }
 
   try {
-    const finalized = await finalizeCustomerOrderFirestore(paymentId, 'PAID', '모바일 리다이렉트 결제 완료', txId);
+    const finalized = await finalizeCustomerOrderFirestore(paymentId, 'PREPARING', '모바일 리다이렉트 결제 완료', txId);
     return { ok: true, orderId: paymentId, amount: finalized?.totalAmount ?? 0, mode: 'portone', isGuest: false };
   } catch (e) {
     return { ok: false, message: (e as Error).message };

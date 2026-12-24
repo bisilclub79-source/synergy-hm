@@ -15,6 +15,24 @@ export const CATEGORIES: Category[] = [
 export type ProductStatus = 'active' | 'soldout' | 'hidden';
 export type ExposedMemberPriceType = 'common' | 'rate' | 'price';
 
+/** 회원 4단계 등급 (비회원 제외) */
+export type MemberTier = 'basic' | 'welcome' | 'premium' | 'vip';
+
+/** 전체 5단계 고객 등급: 비회원 -> 회원(베이직) -> 회원(웰컴) -> 회원(프리미엄) -> 회원(VIP) */
+export type ActiveMembershipTier = 'guest' | MemberTier;
+
+/** Firestore 호환 등급 타입 ('member' 레거시 값은 'basic'으로 자동 매핑) */
+export type MembershipStatus = ActiveMembershipTier | 'member';
+
+/** 제품별 개별 단계 가격 오버라이드 */
+export interface ProductTierPriceRule {
+  mode: ExposedMemberPriceType; // 'common' = 공통 단계 할인 적용, 'rate' = 개별 % 할인율, 'price' = 개별 할인가격(원)
+  discountRate?: number;
+  price?: number;
+}
+
+export type ProductTierPricingMap = Partial<Record<MemberTier, ProductTierPriceRule>>;
+
 /** 쇼핑몰 화면용 제품 요약 */
 export interface Product {
   id: string;
@@ -24,6 +42,7 @@ export interface Product {
   exposedMemberPriceType?: ExposedMemberPriceType;
   exposedMemberPrice?: number;
   exposedMemberDiscountRate?: number;
+  tierPricing?: ProductTierPricingMap;
   category: Category;
   retailPrice?: number;
   imageUrl?: string;
@@ -118,6 +137,7 @@ export interface CatalogItem extends ProductInfo {
   exposedMemberPriceType?: ExposedMemberPriceType;
   exposedMemberPrice?: number;
   exposedMemberDiscountRate?: number;
+  tierPricing?: ProductTierPricingMap;
   category: Category;
   imageUrl?: string;
   imageStoragePath?: string;
@@ -133,6 +153,19 @@ export type MemberPriceVisibility = 'member_only' | 'both';
 export type MemberPricingType = 'discount_rate' | 'eagles';
 export type CustomerPricingMode = 'common' | 'special';
 
+/** 단계별 공통 할인 적용 방식: 'rate'(% 할인율), 'price'(할인가격 원 차감), 'eagles'(이글스 가격) */
+export type TierRuleMode = 'rate' | 'price' | 'eagles';
+
+export interface TierPricingRule {
+  mode: TierRuleMode;
+  /** 일반가 대비 할인율 (0~99 정수 %) */
+  discountRate: number;
+  /** 일반가에서 차감할 할인 가격 (0~100,000,000 원) */
+  discountAmount: number;
+}
+
+export type TierRulesMap = Record<MemberTier, TierPricingRule>;
+
 export interface CustomerPricingOverride {
   /** 'common' = 공통회원가 적용(특별 적용 비활성), 'special' = 개인 특별 적용 활성(공통회원가 비활성) */
   mode: CustomerPricingMode;
@@ -145,9 +178,11 @@ export interface CustomerPricingOverride {
 export interface PricingDisplaySettings {
   guestView: GuestPriceVisibility;
   memberView: MemberPriceVisibility;
-  /** 공통회원가 적용 방식 (회원 자격 전체에 일괄 적용, 특별 적용 고객 제외) */
+  /** 단계별(베이직·웰컴·프리미엄·VIP) 기본 할인율(%) 또는 할인가격(원) 설정 */
+  tierRules?: TierRulesMap;
+  /** 레거시 호환: 공통회원가 적용 방식 */
   memberPricingType?: MemberPricingType;
-  /** 공통회원가 할인율 (0~99 정수 %, memberPricingType === 'discount_rate'일 때 적용) */
+  /** 레거시 호환: 공통회원가 할인율 */
   memberDiscountRate?: number;
 }
 
@@ -245,8 +280,6 @@ export type AuthProviderType =
   | 'emailLink'
   | KoreanAppProvider;
 
-export type MembershipStatus = 'member' | 'guest';
-
 export interface UserProfile {
   uid: string;
   memberId?: string;
@@ -259,6 +292,7 @@ export interface UserProfile {
   membershipNote?: string;
   membershipUpdatedAt?: string;
   pricingOverride?: CustomerPricingOverride;
+  tierPopupSeen?: boolean;
   shippingAddress?: ShippingAddress;
   cart?: { id: string; qty: number }[];
   createdAt?: string;

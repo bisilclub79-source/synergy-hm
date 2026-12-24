@@ -20,12 +20,12 @@ interface ProductCardProps {
 export function ProductCard({ product, products, onClick, onAdded, priority = false }: ProductCardProps) {
   const { t, lang } = useI18n();
   const cart = useCart();
-  const { user, isMember } = useAuth();
+  const { user, isMember, memberTier } = useAuth();
   const { getInfo, config } = useCatalog();
   const info = getInfo(product.id);
   const purchasable = isPurchasable(product);
   const soldOut = product.status === 'soldout';
-  const priceInfo = getVisiblePrices(product, isMember, config.pricingDisplay, Boolean(user));
+  const priceInfo = getVisiblePrices(product, memberTier, config.pricingDisplay, Boolean(user));
 
   return (
     <div

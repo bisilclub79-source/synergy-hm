@@ -14,6 +14,7 @@ export interface Settings {
     defaultCourier: string;
     couriers: Courier[];
     exchangeInfo: string;
+    sweetTrackerApiKey?: string;
   };
   assistant: ShopConfig['assistant'];
   portone: {
@@ -100,6 +101,7 @@ export const DEFAULT_SETTINGS: Settings = {
     defaultCourier: 'cj',
     couriers: DEFAULT_COURIERS,
     exchangeInfo: '상품 수령 후 7일 이내 교환·반품 접수 가능',
+    sweetTrackerApiKey: '',
   },
   assistant: {
     greeting: '안녕하세요! 궁금한 제품이나 고민을 입력해 보세요. 예) "피곤할 때 좋은 제품", "프로알지 먹는 방법", "배송비 얼마예요?"',
@@ -229,6 +231,13 @@ export function getAuthHmacKey(): string {
 
 export const getGeminiKey = () => getSettings().ai.geminiApiKey || process.env.GEMINI_API_KEY || '';
 
+export function getSweetTrackerKey(): { apiKey: string; fromEnv: boolean } {
+  const envKey = (process.env['SWEETTRACKER_API_KEY'] || '').trim();
+  if (envKey) return { apiKey: envKey, fromEnv: true };
+  const savedKey = (getSettings().shipping.sweetTrackerApiKey || '').trim();
+  return { apiKey: savedKey, fromEnv: false };
+}
+
 /** 배송비 계산 (서버 기준) — 제주(우편번호 63000~63644) 추가 배송비 */
 export function calcShippingFee(subtotal: number, zip?: string) {
   const s = getSettings().shipping;
@@ -280,8 +289,13 @@ export function adminSettingsView() {
   const p = getPortOne();
   const sa = getSocialAuth();
   const mask = (v: string) => (v ? MASK : '');
+  const st = getSweetTrackerKey();
   return {
     ...s,
+    shipping: {
+      ...s.shipping,
+      sweetTrackerApiKey: mask(st.apiKey),
+    },
     portone: {
       storeId: p.storeId,
       channelKey: p.channelKey,
@@ -317,6 +331,8 @@ export function adminSettingsView() {
         webhookSecret: !!process.env['PORTONE_WEBHOOK_SECRET'],
       },
       geminiFromEnv: !s.ai.geminiApiKey && !!process.env['GEMINI_API_KEY'],
+      sweetTrackerFromEnv: st.fromEnv,
+      sweetTrackerConfigured: !!st.apiKey,
     },
     portoneLive: p.live,
   };
@@ -337,6 +353,7 @@ export function applyAdminSettings(input: any) {
       jejuExtraFee: Number(input.shipping?.jejuExtraFee ?? s.shipping.jejuExtraFee) || 0,
       returnFee: Number(input.shipping?.returnFee ?? s.shipping.returnFee) || 0,
       couriers: Array.isArray(input.shipping?.couriers) ? input.shipping.couriers : s.shipping.couriers,
+      sweetTrackerApiKey: keep(input.shipping?.sweetTrackerApiKey, s.shipping.sweetTrackerApiKey || '').trim(),
     },
     assistant: { ...s.assistant, ...(input.assistant ?? {}) },
     portone: {

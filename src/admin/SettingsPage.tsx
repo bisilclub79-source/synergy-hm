@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, CloudUpload, Copy, CreditCard, Database, ExternalLink, Globe, HardDrive, PlugZap, Search, ShieldCheck } from 'lucide-react';
-import type { FullShopSettings, SeoSettings, StoreFaq } from '../types';
+import type { FullShopSettings, MemberTier, SeoSettings, StoreFaq, TierPricingRule, TierRuleMode } from '../types';
 import { FIREBASE_CONFIG_SUMMARY } from '../lib/firebase';
 import { useAuth } from '../lib/auth';
 import { adminApi } from './api';
@@ -14,7 +14,16 @@ import {
   type CatalogMeta,
   type StorageMigrationProgress,
 } from '../lib/firestoreStore';
-import { calculateDiscountedPrice, DEFAULT_PRICING_DISPLAY, getCommonMemberPolicy } from '../lib/pricing';
+import {
+  DEFAULT_PRICING_DISPLAY,
+  DEFAULT_TIER_RULES,
+  formatTierRuleBenefit,
+  getTierRules,
+  MEMBER_TIERS,
+  MEMBERSHIP_STAGE_LABEL,
+  MEMBERSHIP_STAGE_SHORT_LABEL,
+  previewTierSamplePrice,
+} from '../lib/pricing';
 import { DEFAULT_SEO_SETTINGS, extractVerificationToken, sanitizeSeoSettings, sanitizeVerificationFilename } from '../lib/seo';
 import { isFirebaseStorageUrl, STORAGE_RULES_SNIPPET } from '../lib/firebaseStorage';
 import { FirebaseSyncPanel } from '../components/FirebaseSyncPanel';
@@ -503,135 +512,203 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
       )}
 
       {tab === 'pricing' && (() => {
-        const commonPolicy = getCommonMemberPolicy(pricingDisplay);
-        const sampleMemberPrice =
-          commonPolicy.type === 'eagles'
-            ? 70000
-            : calculateDiscountedPrice(100000, commonPolicy.discountRate);
+        const tierRules = getTierRules(pricingDisplay);
+        const updateTierRuleInSettings = (tier: MemberTier, patch: Partial<TierPricingRule>) => {
+          const nextRules = {
+            ...tierRules,
+            [tier]: { ...tierRules[tier], ...patch },
+          };
+          setS({
+            ...s,
+            pricingDisplay: {
+              ...pricingDisplay,
+              tierRules: nextRules,
+              memberPricingType: nextRules.basic.mode === 'eagles' ? 'eagles' : 'discount_rate',
+              memberDiscountRate: nextRules.basic.discountRate,
+            },
+          });
+        };
+
+        const resetTierDefaults = () => {
+          setS({
+            ...s,
+            pricingDisplay: {
+              ...pricingDisplay,
+              tierRules: {
+                basic: { ...DEFAULT_TIER_RULES.basic },
+                welcome: { ...DEFAULT_TIER_RULES.welcome },
+                premium: { ...DEFAULT_TIER_RULES.premium },
+                vip: { ...DEFAULT_TIER_RULES.vip },
+              },
+              memberPricingType: 'discount_rate',
+              memberDiscountRate: DEFAULT_TIER_RULES.basic.discountRate,
+            },
+          });
+        };
+
+        const sampleBasicPrice = previewTierSamplePrice(100000, tierRules.basic);
 
         return (
           <div className="bg-white border border-gray-200 rounded-2xl p-6 space-y-6">
-            <div>
-              <h2 className="text-base font-bold text-gray-900">회원 · 비회원 가격 정책 및 표시 설정</h2>
-              <p className="text-xs text-gray-500 mt-1 leading-relaxed">
-                <b>미로그인</b> 상태에는 비회원가(가격)만 표시되고, <b>로그인 후</b>에는 비회원가와 회원가가 함께 표시되며 <b>회원 자격</b> 고객에게는 정해진 노출회원가가 적용됩니다. 개별 제품별 할인율(%) 또는 할인가격은 <b>제품관리 → 노출회원가</b>에서 설정할 수 있습니다.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-gray-900">
+                  5단계 회원 등급별 할인율 · 할인가격 및 화면 표시 설정
+                </h2>
+                <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                  <b>비회원 → 회원(베이직) → 회원(웰컴) → 회원(프리미엄) → 회원(VIP)</b> 단계로 운영되며, 회원가입 즉시 <b>회원(베이직)</b>이 자동 부여됩니다. 개별 제품별 단계 가격은 <b>제품관리 → 편집 → 단계별 노출회원가</b>에서 설정할 수 있습니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={resetTierDefaults}
+                className="h-8 px-3 rounded-lg border border-gray-200 bg-gray-50 text-xs font-bold text-gray-600 hover:bg-gray-100 shrink-0"
+              >
+                초기값 복원 (베이직 5% · 웰컴 10% · 프리미엄 20% · VIP 30%)
+              </button>
             </div>
 
-            {/* 공통회원가 적용 기준 */}
+            {/* 단계별 할인율(%) · 할인가격(원) 설정 */}
             <div className="rounded-2xl border border-brand/30 bg-brand-soft/20 p-5 space-y-4">
               <div>
-                <div className="text-xs font-bold text-brand-dark uppercase tracking-wider">COMMON MEMBER PRICING</div>
-                <h3 className="text-sm font-bold text-gray-900 mt-0.5">공통회원가 적용 방식 (회원 일괄 적용)</h3>
+                <div className="text-xs font-bold text-brand-dark uppercase tracking-wider">
+                  5-STAGE TIER PRICING
+                </div>
+                <h3 className="text-sm font-bold text-gray-900 mt-0.5">
+                  단계별 기본 할인율(%) 또는 할인가격(원 차감) 지정
+                </h3>
               </div>
-              <div className="grid md:grid-cols-2 gap-3.5">
-                <div
-                  onClick={() =>
-                    setS({
-                      ...s,
-                      pricingDisplay: { ...pricingDisplay, memberPricingType: 'discount_rate' },
-                    })
-                  }
-                  className={`rounded-xl border p-4 cursor-pointer transition-colors space-y-2.5 bg-white ${
-                    commonPolicy.type === 'discount_rate'
-                      ? 'border-brand ring-1 ring-brand/20'
-                      : 'border-gray-200 hover:border-gray-300'
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      name="settingsCommonType"
-                      checked={commonPolicy.type === 'discount_rate'}
-                      onChange={() =>
-                        setS({
-                          ...s,
-                          pricingDisplay: { ...pricingDisplay, memberPricingType: 'discount_rate' },
-                        })
-                      }
-                      className="accent-brand"
-                    />
-                    <span className="text-sm font-bold text-gray-900">일반가 대비 할인율 (%) 직접 입력</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pl-5" onClick={(e) => e.stopPropagation()}>
-                    <div className="inline-flex items-center gap-1.5 bg-gray-50 border border-gray-300 rounded-lg px-2.5 h-9 focus-within:border-brand focus-within:bg-white">
-                      <NumericInput
-                        value={commonPolicy.discountRate}
-                        min={0}
-                        max={99}
-                        onChange={(val) =>
-                          setS({
-                            ...s,
-                            pricingDisplay: {
-                              ...pricingDisplay,
-                              memberPricingType: 'discount_rate',
-                              memberDiscountRate: val,
-                            },
-                          })
-                        }
-                        placeholder="0"
-                        className="w-14 text-right text-sm font-extrabold text-gray-900 outline-none bg-transparent tabular-nums"
-                      />
-                      <span className="text-xs font-bold text-gray-500">% 할인</span>
-                    </div>
-                    {[5, 10, 15, 20, 25, 30].map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        onClick={() =>
-                          setS({
-                            ...s,
-                            pricingDisplay: {
-                              ...pricingDisplay,
-                              memberPricingType: 'discount_rate',
-                              memberDiscountRate: r,
-                            },
-                          })
-                        }
-                        className={`h-8 px-2.5 rounded-lg text-xs font-bold border ${
-                          commonPolicy.type === 'discount_rate' && commonPolicy.discountRate === r
-                            ? 'bg-brand text-white border-brand'
-                            : 'bg-white text-gray-600 border-gray-200 hover:border-brand/50'
-                        }`}
-                      >
-                        {r}%
-                      </button>
-                    ))}
-                  </div>
-                </div>
 
-                <div
-                  onClick={() =>
-                    setS({
-                      ...s,
-                      pricingDisplay: { ...pricingDisplay, memberPricingType: 'eagles' },
-                    })
-                  }
-                  className={`rounded-xl border p-4 cursor-pointer transition-colors space-y-1.5 bg-white ${
-                    commonPolicy.type === 'eagles'
-                      ? 'border-brand ring-1 ring-brand/20'
-                      : 'border-gray-200 hover:border-gray-300'
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      name="settingsCommonType"
-                      checked={commonPolicy.type === 'eagles'}
-                      onChange={() =>
-                        setS({
-                          ...s,
-                          pricingDisplay: { ...pricingDisplay, memberPricingType: 'eagles' },
-                        })
-                      }
-                      className="accent-brand"
-                    />
-                    <span className="text-sm font-bold text-gray-900">이글스 가격 (제품별 특별 지정가)</span>
-                  </div>
-                  <p className="text-xs text-gray-500 pl-5 leading-relaxed">
-                    제품관리에 입력한 <b>이글스 가격</b>을 공통회원가로 일괄 적용합니다.
-                  </p>
-                </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                {MEMBER_TIERS.map((tier) => {
+                  const rule = tierRules[tier];
+                  const samplePrice = previewTierSamplePrice(100000, rule);
+                  return (
+                    <div
+                      key={tier}
+                      className="rounded-xl border border-gray-200 bg-white p-4 flex flex-col justify-between space-y-3"
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-extrabold text-gray-900">
+                            {MEMBERSHIP_STAGE_LABEL[tier]}
+                          </span>
+                          {tier === 'basic' && (
+                            <span className="px-1.5 py-0.5 rounded bg-brand-soft text-brand-dark text-[10px] font-bold">
+                              가입 즉시
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-3 rounded-lg border border-gray-200 bg-gray-100 p-0.5 text-[11px] font-bold">
+                          {(
+                            [
+                              ['rate', '할인율(%)'],
+                              ['price', '할인가격(원)'],
+                              ['eagles', '이글스가'],
+                            ] as [TierRuleMode, string][]
+                          ).map(([m, label]) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => updateTierRuleInSettings(tier, { mode: m })}
+                              className={`h-7 rounded-md transition-colors ${
+                                rule.mode === m
+                                  ? 'bg-gray-900 text-white'
+                                  : 'text-gray-500 hover:text-gray-900'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {rule.mode === 'rate' && (
+                          <div className="space-y-2">
+                            <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-300 rounded-lg px-2.5 h-9 focus-within:border-brand focus-within:bg-white">
+                              <NumericInput
+                                value={rule.discountRate}
+                                min={0}
+                                max={99}
+                                onChange={(val) =>
+                                  updateTierRuleInSettings(tier, { mode: 'rate', discountRate: val })
+                                }
+                                placeholder="0"
+                                className="flex-1 text-right text-sm font-extrabold text-gray-900 outline-none bg-transparent tabular-nums"
+                              />
+                              <span className="text-xs font-bold text-gray-500">% 할인</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {[5, 10, 15, 20, 25, 30].map((r) => (
+                                <button
+                                  key={r}
+                                  type="button"
+                                  onClick={() =>
+                                    updateTierRuleInSettings(tier, { mode: 'rate', discountRate: r })
+                                  }
+                                  className={`h-6 px-2 rounded-md text-[11px] font-bold border ${
+                                    rule.discountRate === r
+                                      ? 'bg-brand text-white border-brand'
+                                      : 'bg-white text-gray-600 border-gray-200 hover:border-brand/50'
+                                  }`}
+                                >
+                                  {r}%
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {rule.mode === 'price' && (
+                          <div className="space-y-2">
+                            <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-300 rounded-lg px-2.5 h-9 focus-within:border-brand focus-within:bg-white">
+                              <NumericInput
+                                value={rule.discountAmount}
+                                min={0}
+                                max={100000000}
+                                onChange={(val) =>
+                                  updateTierRuleInSettings(tier, { mode: 'price', discountAmount: val })
+                                }
+                                placeholder="0"
+                                className="flex-1 text-right text-sm font-extrabold text-gray-900 outline-none bg-transparent tabular-nums"
+                              />
+                              <span className="text-xs font-bold text-gray-500">원 할인</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {[3000, 5000, 10000, 20000, 30000].map((amt) => (
+                                <button
+                                  key={amt}
+                                  type="button"
+                                  onClick={() =>
+                                    updateTierRuleInSettings(tier, { mode: 'price', discountAmount: amt })
+                                  }
+                                  className={`h-6 px-1.5 rounded-md text-[10.5px] font-bold border tabular-nums ${
+                                    rule.discountAmount === amt
+                                      ? 'bg-brand text-white border-brand'
+                                      : 'bg-white text-gray-600 border-gray-200 hover:border-brand/50'
+                                  }`}
+                                >
+                                  -{(amt / 1000).toLocaleString()}천
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {rule.mode === 'eagles' && (
+                          <p className="text-xs text-gray-500 leading-relaxed">
+                            제품관리에 입력된 제품별 <b>이글스 가격</b>을 이 단계 회원가로 적용합니다.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-[11px] tabular-nums">
+                        <span className="text-gray-400">100,000원 기준</span>
+                        <b className="text-brand-dark">{samplePrice.toLocaleString('ko-KR')}원</b>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -640,19 +717,19 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
               <div className="rounded-2xl border border-gray-200 p-5 space-y-3 bg-gray-50/50">
                 <div>
                   <div className="text-xs font-bold text-gray-400 uppercase tracking-wider">LOGIN & GUEST VIEW</div>
-                  <h3 className="text-sm font-bold text-gray-900 mt-0.5">미로그인 · 로그인 비회원 표시 규칙</h3>
+                  <h3 className="text-sm font-bold text-gray-900 mt-0.5">미로그인 · 비회원 표시 규칙</h3>
                 </div>
                 <div className="space-y-2.5 text-xs">
                   <div className="rounded-xl border border-gray-200 bg-white p-3.5 space-y-1">
-                    <div className="text-sm font-bold text-gray-900">미로그인 방문자</div>
+                    <div className="text-sm font-bold text-gray-900">미로그인 방문자 (비회원)</div>
                     <p className="text-gray-500 leading-relaxed">
-                      로그인 전에는 <b>비회원가(가격만)</b> 단독으로 표시되며 회원가는 숨겨집니다.
+                      로그인 전에는 <b>비회원가(일반가)</b>만 단독으로 표시되며 회원가는 숨겨집니다.
                     </p>
                   </div>
                   <div className="rounded-xl border border-gray-200 bg-white p-3.5 space-y-1">
-                    <div className="text-sm font-bold text-gray-900">로그인한 비회원 고객</div>
+                    <div className="text-sm font-bold text-gray-900">회원가입 즉시 → 회원(베이직)</div>
                     <p className="text-gray-500 leading-relaxed">
-                      로그인 후에는 <b>일반가(가격)와 노출회원가(회원가)</b>를 모두 표시하여 회원 혜택을 안내하며, 결제 시 일반가가 적용됩니다.
+                      회원가입하는 즉시 <b>회원(베이직)</b> 등급이 자동 적용되며, 관리자 고객관리에서 <b>웰컴 · 프리미엄 · VIP</b>(또는 비회원)로 단계 변경이 가능합니다.
                     </p>
                   </div>
                 </div>
@@ -668,13 +745,13 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
                   {([
                     {
                       value: 'both' as const,
-                      title: '가격 · 회원가 모두 표시 (권장)',
-                      desc: '회원에게 기존 가격(취소선)과 적용되는 회원가를 함께 표시합니다.',
+                      title: '일반가 · 단계별 회원가 모두 표시 (권장)',
+                      desc: '회원에게 기존 일반가(취소선)와 본인 단계에 적용되는 회원가를 함께 표시합니다.',
                     },
                     {
                       value: 'member_only' as const,
-                      title: '회원가만 단독 표시',
-                      desc: '회원 자격이 부여된 고객에게는 적용되는 회원가만 단독으로 표시합니다.',
+                      title: '본인 단계 회원가만 단독 표시',
+                      desc: '회원 자격 고객에게는 본인 단계의 회원가만 단독으로 표시합니다.',
                     },
                   ]).map((opt) => {
                     const selected = pricingDisplay.memberView === opt.value;
@@ -712,53 +789,61 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
               </div>
             </div>
 
-            {/* Preview */}
+            {/* 5-Stage Preview */}
             <div className="rounded-2xl border border-gray-200 bg-gray-50 p-5 space-y-3">
               <div className="text-xs font-bold text-gray-500">
-                쇼핑몰 화면 미리보기 (예: 일반가 100,000원 / 공통회원가: {commonPolicy.summaryLabel})
+                단계별 쇼핑몰 화면 미리보기 (예: 일반가 100,000원 상품 기준)
               </div>
-              <div className="grid sm:grid-cols-3 gap-4">
-                <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-1.5">
-                  <div className="text-xs font-semibold text-gray-500">미로그인 상태</div>
-                  <div className="text-base font-extrabold text-gray-900 tabular-nums">100,000원</div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div className="bg-white rounded-xl border border-gray-200 p-3.5 space-y-1">
+                  <div className="text-[11px] font-semibold text-gray-500">미로그인</div>
+                  <div className="text-sm font-extrabold text-gray-900 tabular-nums">100,000원</div>
+                  <div className="text-[10px] text-gray-400">일반가만 표시</div>
                 </div>
 
-                <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-1.5">
-                  <div className="text-xs font-semibold text-gray-600">로그인 · 비회원</div>
-                  <div className="space-y-0.5 tabular-nums">
-                    <div className="text-base font-extrabold text-gray-900">100,000원</div>
-                    <div className="text-xs font-bold text-brand-dark">
-                      회원가 {sampleMemberPrice.toLocaleString('ko-KR')}원
-                    </div>
+                <div className="bg-white rounded-xl border border-gray-200 p-3.5 space-y-1">
+                  <div className="text-[11px] font-semibold text-gray-600">비회원 계정</div>
+                  <div className="text-sm font-extrabold text-gray-900 tabular-nums">100,000원</div>
+                  <div className="text-[10.5px] font-bold text-brand-dark tabular-nums">
+                    베이직 회원가 {sampleBasicPrice.toLocaleString('ko-KR')}원
                   </div>
                 </div>
 
-                <div className="bg-white rounded-xl border border-brand/30 p-4 space-y-1.5">
-                  <div className="text-xs font-semibold text-brand-dark">로그인 · 회원</div>
-                  {pricingDisplay.memberView === 'both' ? (
-                    <div className="space-y-0.5 tabular-nums">
-                      <div className="text-xs text-gray-400 line-through">100,000원</div>
-                      <div className="text-base font-extrabold text-brand-dark">
-                        회원가 {sampleMemberPrice.toLocaleString('ko-KR')}원
+                {MEMBER_TIERS.map((tier) => {
+                  const p = previewTierSamplePrice(100000, tierRules[tier]);
+                  return (
+                    <div
+                      key={tier}
+                      className="bg-white rounded-xl border border-brand/30 p-3.5 space-y-1 tabular-nums"
+                    >
+                      <div className="text-[11px] font-bold text-brand-dark">
+                        {MEMBERSHIP_STAGE_LABEL[tier]}
+                      </div>
+                      {pricingDisplay.memberView === 'both' && (
+                        <div className="text-[11px] text-gray-400 line-through">100,000원</div>
+                      )}
+                      <div className="text-sm font-extrabold text-brand-dark">
+                        {MEMBERSHIP_STAGE_SHORT_LABEL[tier]} 회원가 {p.toLocaleString('ko-KR')}원
+                      </div>
+                      <div className="text-[10px] text-gray-500">
+                        {formatTierRuleBenefit(tierRules[tier])}
                       </div>
                     </div>
-                  ) : (
-                    <div className="text-base font-extrabold text-brand-dark tabular-nums">
-                      회원가 {sampleMemberPrice.toLocaleString('ko-KR')}원
-                    </div>
-                  )}
-                </div>
+                  );
+                })}
               </div>
             </div>
 
-            <div className="flex justify-end">
+            <div className="sticky bottom-0 z-20 bg-white/95 backdrop-blur border-t border-gray-200 -mx-6 -mb-6 px-6 py-3.5 rounded-b-2xl flex justify-end shadow-[0_-4px_16px_-4px_rgba(0,0,0,0.06)]">
               <button
                 type="button"
-                onClick={() => saveSettings(s, '회원 · 가격 정책 및 표시 설정이 Firestore에 저장되었습니다.')}
+                onClick={() =>
+                  saveSettings(s, '5단계 회원 등급별 할인 정책 및 표시 설정이 Firestore에 저장되었습니다.')
+                }
                 disabled={busy}
-                className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50"
+                className="h-10 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50 cursor-pointer"
               >
-                가격 설정 저장
+                단계별 가격 설정 저장
               </button>
             </div>
           </div>
@@ -982,12 +1067,12 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="sticky bottom-0 z-20 bg-white/95 backdrop-blur border-t border-gray-200 -mx-6 -mb-6 px-6 py-3.5 rounded-b-2xl flex flex-wrap items-center justify-between gap-3 shadow-[0_-4px_16px_-4px_rgba(0,0,0,0.06)]">
             <button
               type="button"
               onClick={testPortOne}
               disabled={busy}
-              className="h-10 px-4 rounded-xl border border-gray-300 bg-white text-gray-800 text-xs font-bold hover:bg-gray-50 disabled:opacity-50 inline-flex items-center gap-1.5"
+              className="h-10 px-4 rounded-xl border border-gray-300 bg-white text-gray-800 text-xs font-bold hover:bg-gray-50 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <PlugZap className="w-4 h-4 text-brand" />
               API Secret 연결 테스트
@@ -996,7 +1081,7 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
               type="button"
               onClick={savePortOne}
               disabled={busy}
-              className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50"
+              className="h-10 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50 cursor-pointer"
             >
               결제 · 간편인증 설정 저장
             </button>
@@ -1181,9 +1266,9 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
                 type="button"
                 onClick={saveSeoSettings}
                 disabled={busy}
-                className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50"
+                className="h-10 px-5 rounded-xl border border-brand/30 bg-brand-soft/60 text-brand-dark text-xs font-bold hover:bg-brand-soft disabled:opacity-50 cursor-pointer"
               >
-                {busy ? '저장 중…' : 'SEO · 소유확인 설정 저장 및 즉시 반영'}
+                {busy ? '저장 중…' : '소유확인 태그 저장'}
               </button>
             </div>
           </div>
@@ -1238,6 +1323,17 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
               </p>
             </div>
           </div>
+
+          <div className="sticky bottom-0 z-20 bg-white/95 backdrop-blur border border-gray-200 rounded-2xl px-5 py-3 flex justify-end shadow-[0_-4px_16px_-4px_rgba(0,0,0,0.08)]">
+            <button
+              type="button"
+              onClick={saveSeoSettings}
+              disabled={busy}
+              className="h-10 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50 cursor-pointer"
+            >
+              {busy ? '저장 중…' : 'SEO · 소유확인 설정 저장 및 즉시 반영'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -1256,8 +1352,8 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
             <Field label="개인정보보호책임자"><input className={inputCls} value={s.shop.privacyOfficer} onChange={e => setS({ ...s, shop: { ...s.shop, privacyOfficer: e.target.value } })} /></Field>
           </div>
           <Field label="사업장 주소"><input className={inputCls} value={s.shop.address} onChange={e => setS({ ...s, shop: { ...s.shop, address: e.target.value } })} /></Field>
-          <div className="flex justify-end">
-            <button onClick={() => saveSettings(s, '쇼핑몰 기본 정보가 Firestore에 저장되었습니다.')} disabled={busy} className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50">
+          <div className="sticky bottom-0 z-20 bg-white/95 backdrop-blur border-t border-gray-200 -mx-6 -mb-6 px-6 py-3.5 rounded-b-2xl flex justify-end shadow-[0_-4px_16px_-4px_rgba(0,0,0,0.06)]">
+            <button onClick={() => saveSettings(s, '쇼핑몰 기본 정보가 Firestore에 저장되었습니다.')} disabled={busy} className="h-10 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50 cursor-pointer">
               쇼핑몰 정보 저장
             </button>
           </div>
@@ -1316,8 +1412,8 @@ export function SettingsPage({ initialTab = 'firebase' }: { initialTab?: Setting
             </div>
           </div>
 
-          <div className="flex justify-end">
-            <button onClick={() => saveSettings(s, '제품 검색 FAQ 설정이 Firestore에 저장되었습니다.')} disabled={busy} className="h-11 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50">
+          <div className="sticky bottom-0 z-20 bg-white/95 backdrop-blur border-t border-gray-200 -mx-6 -mb-6 px-6 py-3.5 rounded-b-2xl flex justify-end shadow-[0_-4px_16px_-4px_rgba(0,0,0,0.06)]">
+            <button onClick={() => saveSettings(s, '제품 검색 FAQ 설정이 Firestore에 저장되었습니다.')} disabled={busy} className="h-10 px-6 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark disabled:opacity-50 cursor-pointer">
               제품 검색 설정 저장
             </button>
           </div>

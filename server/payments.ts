@@ -4,6 +4,7 @@ import { catalogStore } from './catalogStore';
 import { getSettings, getPortOne, calcShippingFee } from './settings';
 import { orderStore, Order, OrderItem, OrderStatus } from './orderStore';
 import { fetchPublicProductsForSeo } from './seo';
+import { lookupCourierTracking, type TrackingLookupResult } from './tracking';
 
 /**
  * PortOne(포트원) V2 결제 연동 라우트 (KG이니시스 inicis_v2 테스트모드 및 실결제 지원)
@@ -69,7 +70,7 @@ async function syncPayment(
 ): Promise<Order> {
   if (order.mode === 'mock') {
     if (order.status === 'READY') {
-      orderStore.setStatus(order, 'PAID', '테스트 모드 결제');
+      orderStore.setStatus(order, 'PREPARING', '테스트 모드 결제 완료 · 배송준비중');
       order.paidAt = new Date().toISOString();
       await orderStore.save(order);
     }
@@ -84,10 +85,10 @@ async function syncPayment(
       await orderStore.save(order);
       throw new Error('결제 금액이 주문 금액과 일치하지 않습니다.');
     }
-    // 이미 배송 단계로 넘어간 주문은 상태를 되돌리지 않음
+    // 이미 배송준비중/배송 단계로 넘어간 주문은 상태를 되돌리지 않음
     const progressed = ['PREPARING', 'SHIPPED', 'DELIVERED'].includes(order.status);
-    if (payment.status === 'PAID' && !progressed && order.status !== 'PAID') {
-      orderStore.setStatus(order, 'PAID', 'PortOne 결제 확인');
+    if (payment.status === 'PAID' && !progressed) {
+      orderStore.setStatus(order, 'PREPARING', 'PortOne 결제 확인 · 배송준비중');
       order.paidAt = order.paidAt || new Date().toISOString();
     } else if (payment.status === 'VIRTUAL_ACCOUNT_ISSUED' && order.status === 'READY') {
       orderStore.setStatus(order, 'VIRTUAL_ACCOUNT_ISSUED', '가상계좌 발급');
@@ -104,20 +105,21 @@ async function syncPayment(
   // 클라이언트 테스트 채널(V2 API Secret 미입력 상태)에서도 KG이니시스 테스트 결제창 심사 흐름이 원활히 동작하도록 반영
   const progressed = ['PREPARING', 'SHIPPED', 'DELIVERED'].includes(order.status);
   const requested = clientHint?.status;
-  const nextStatus: OrderStatus =
-    requested && ['PAID', 'VIRTUAL_ACCOUNT_ISSUED', 'CANCELLED', 'FAILED'].includes(requested)
+  const rawNext: OrderStatus =
+    requested && ['PAID', 'PREPARING', 'VIRTUAL_ACCOUNT_ISSUED', 'CANCELLED', 'FAILED'].includes(requested)
       ? requested
       : order.payMethod === 'VIRTUAL_ACCOUNT'
         ? 'VIRTUAL_ACCOUNT_ISSUED'
-        : 'PAID';
+        : 'PREPARING';
+  const nextStatus: OrderStatus = rawNext === 'PAID' ? 'PREPARING' : rawNext;
 
   if (!progressed && order.status === 'READY') {
     orderStore.setStatus(
       order,
       nextStatus,
-      clientHint?.note || 'PortOne 테스트 채널 결제 응답 수신',
+      clientHint?.note || 'PortOne 결제 완료 · 배송준비중',
     );
-    if (nextStatus === 'PAID') {
+    if (nextStatus === 'PREPARING') {
       order.paidAt = order.paidAt || new Date().toISOString();
     }
   }
@@ -293,6 +295,53 @@ export function registerPaymentRoutes(app: Express) {
     res.status(200).end();
   });
 
+  async function buildGuestOrderView(order: Order) {
+    let liveTracking: TrackingLookupResult | null = null;
+    const hasTracking = Boolean(order.shipment?.courier && order.shipment?.trackingNo?.trim());
+    if (hasTracking && ['PAID', 'PREPARING', 'SHIPPED', 'DELIVERED'].includes(order.status)) {
+      liveTracking = await lookupCourierTracking(order.shipment!.courier, order.shipment!.trackingNo).catch(() => null);
+      if (liveTracking && liveTracking.ok) {
+        if (liveTracking.derivedStatus === 'DELIVERED' && order.status !== 'DELIVERED') {
+          order.shipment!.deliveredAt = liveTracking.deliveredAt || new Date().toISOString();
+          orderStore.setStatus(order, 'DELIVERED', '택배사 배송완료 자동 추적 반영', 'system');
+          await orderStore.save(order);
+        } else if (liveTracking.derivedStatus === 'SHIPPED' && ['PAID', 'PREPARING'].includes(order.status)) {
+          order.shipment!.shippedAt = order.shipment!.shippedAt || liveTracking.shippedAt || new Date().toISOString();
+          orderStore.setStatus(order, 'SHIPPED', '택배사 집하/배송중 자동 추적 반영', 'system');
+          await orderStore.save(order);
+        }
+      }
+    }
+
+    const courier = getSettings().shipping.couriers.find(c => c.code === order.shipment?.courier);
+    const canModify =
+      !hasTracking &&
+      ['READY', 'VIRTUAL_ACCOUNT_ISSUED', 'PAID', 'PREPARING'].includes(order.status);
+
+    return {
+      orderId: order.orderId,
+      orderName: order.orderName,
+      status: order.status,
+      totalAmount: order.totalAmount,
+      createdAt: order.createdAt,
+      items: order.items.map(i => ({ name: i.name, qty: i.qty })),
+      shippingAddress: order.shippingAddress,
+      cancel: order.cancel ?? null,
+      canModify,
+      shipment: order.shipment?.trackingNo
+        ? {
+            courier: order.shipment.courier,
+            courierName: courier?.name ?? order.shipment.courier,
+            trackingNo: order.shipment.trackingNo,
+            url: trackingUrl(order.shipment.courier, order.shipment.trackingNo),
+            shippedAt: order.shipment.shippedAt,
+            deliveredAt: order.shipment.deliveredAt,
+          }
+        : null,
+      liveTracking,
+    };
+  }
+
   app.post('/api/orders/lookup', async (req, res) => {
     const orderId = str(req.body?.orderId, 64);
     const phone = digits(str(req.body?.phone, 20));
@@ -303,22 +352,75 @@ export function registerPaymentRoutes(app: Express) {
     if (!order || digits(order.customer.phone) !== phone) {
       return res.status(404).json({ error: '일치하는 주문이 없습니다. 주문번호와 휴대폰 번호를 확인해 주세요.' });
     }
-    const courier = getSettings().shipping.couriers.find(c => c.code === order.shipment?.courier);
-    res.json({
-      orderId: order.orderId,
-      orderName: order.orderName,
+    res.json(await buildGuestOrderView(order));
+  });
+
+  app.post('/api/orders/guest-shipping', async (req, res) => {
+    const orderId = str(req.body?.orderId, 64);
+    const phone = digits(str(req.body?.phone, 20));
+    if (!orderId || !ORDER_ID_RE.test(orderId) || phone.length < 9) {
+      return res.status(400).json({ error: '주문번호와 휴대폰 번호를 확인해 주세요.' });
+    }
+    const order = await orderStore.get(orderId);
+    if (!order || digits(order.customer.phone) !== phone) {
+      return res.status(404).json({ error: '일치하는 주문이 없습니다.' });
+    }
+    const hasTracking = Boolean(order.shipment?.trackingNo?.trim());
+    if (hasTracking || !['READY', 'VIRTUAL_ACCOUNT_ISSUED', 'PAID', 'PREPARING'].includes(order.status)) {
+      return res.status(400).json({
+        error: '송장 등록(출고)이 완료되었거나 취소된 주문은 배송지를 변경할 수 없습니다.',
+      });
+    }
+    const nextShipping = {
+      zip: str(req.body?.shippingAddress?.zip, 20),
+      address1: str(req.body?.shippingAddress?.address1, 300),
+      address2: str(req.body?.shippingAddress?.address2, 300),
+      memo: str(req.body?.shippingAddress?.memo, 300),
+    };
+    if (!nextShipping.zip || !nextShipping.address1) {
+      return res.status(400).json({ error: '우편번호와 기본 주소를 입력해 주세요.' });
+    }
+    order.shippingAddress = nextShipping;
+    order.updatedAt = new Date().toISOString();
+    order.history.push({
+      at: order.updatedAt,
       status: order.status,
-      totalAmount: order.totalAmount,
-      createdAt: order.createdAt,
-      items: order.items.map(i => ({ name: i.name, qty: i.qty })),
-      shipment: order.shipment
-        ? {
-            courierName: courier?.name ?? order.shipment.courier,
-            trackingNo: order.shipment.trackingNo,
-            url: trackingUrl(order.shipment.courier, order.shipment.trackingNo),
-            shippedAt: order.shipment.shippedAt,
-          }
-        : null,
+      note: '고객 배송지 변경',
+      by: 'customer',
     });
+    await orderStore.save(order);
+    res.json(await buildGuestOrderView(order));
+  });
+
+  app.post('/api/orders/guest-cancel', async (req, res) => {
+    const orderId = str(req.body?.orderId, 64);
+    const phone = digits(str(req.body?.phone, 20));
+    if (!orderId || !ORDER_ID_RE.test(orderId) || phone.length < 9) {
+      return res.status(400).json({ error: '주문번호와 휴대폰 번호를 확인해 주세요.' });
+    }
+    const order = await orderStore.get(orderId);
+    if (!order || digits(order.customer.phone) !== phone) {
+      return res.status(404).json({ error: '일치하는 주문이 없습니다.' });
+    }
+    const hasTracking = Boolean(order.shipment?.trackingNo?.trim());
+    if (hasTracking || !['READY', 'VIRTUAL_ACCOUNT_ISSUED', 'PAID', 'PREPARING'].includes(order.status)) {
+      return res.status(400).json({
+        error: '송장 등록(출고)이 완료되었거나 이미 처리된 주문은 취소/환불할 수 없습니다.',
+      });
+    }
+    const reason = str(req.body?.reason, 200) || '고객 주문 취소/환불 요청';
+    try {
+      const wasPaid = ['PAID', 'PREPARING'].includes(order.status);
+      if (order.mode === 'portone' && wasPaid && getPortOne().live) {
+        await cancelPortOnePayment(order.orderId, reason);
+      }
+      const now = new Date().toISOString();
+      order.cancel = { reason, at: now, amount: order.totalAmount };
+      orderStore.setStatus(order, 'CANCELLED', reason, 'customer');
+      await orderStore.save(order);
+      res.json(await buildGuestOrderView(order));
+    } catch (e: any) {
+      res.status(400).json({ error: e?.message || '주문 취소 처리 중 오류가 발생했습니다.' });
+    }
   });
 }

@@ -44,6 +44,7 @@ const toProduct = (i: CatalogItem): Product => ({
   exposedMemberPriceType: i.exposedMemberPriceType,
   exposedMemberPrice: i.exposedMemberPrice,
   exposedMemberDiscountRate: i.exposedMemberDiscountRate,
+  tierPricing: i.tierPricing,
   retailPrice: i.price,
   category: i.category,
   imageUrl: i.imageUrl,

@@ -40,9 +40,9 @@ import {
   OperationType,
 } from './firebase';
 import { fetchShopSettings, syncServerPortOnePublicToFirestore, tsToIso } from './firestoreStore';
-import { sanitizePricingOverride } from './pricing';
+import { normalizeMembershipTier, sanitizePricingOverride } from './pricing';
 import { loadPortOneSdk } from './payment';
-import type { AuthProviderType, KoreanAppProvider, ShippingAddress, UserProfile } from '../types';
+import type { ActiveMembershipTier, AuthProviderType, KoreanAppProvider, ShippingAddress, UserProfile } from '../types';
 
 export type AuthModalView = 'login' | 'signup' | 'findId' | 'resetPw';
 
@@ -90,6 +90,7 @@ interface AuthContextType {
   profile: UserProfile | null;
   isAdmin: boolean;
   isMember: boolean;
+  memberTier: ActiveMembershipTier;
   authReady: boolean;
   busy: boolean;
   error: string;
@@ -119,6 +120,8 @@ interface AuthContextType {
     shippingAddress?: ShippingAddress;
   }) => Promise<void>;
   syncCart: (cart: { id: string; qty: number }[]) => Promise<void>;
+  showTierWelcomePopup: boolean;
+  dismissTierWelcomePopup: () => Promise<void>;
   clearError: () => void;
 }
 
@@ -128,7 +131,26 @@ const trim = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slic
 const MEMBER_ID_REGEX = /^[a-z0-9_-]{4,24}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMAIL_LINK_STORAGE_KEY = 'synergy.quickEmailLink';
+const TIER_POPUP_STORAGE_PREFIX = 'synergy.tierWelcomeSeen.';
 const SYNTHETIC_EMAIL_SUFFIX = '@member.synergyhm.kr';
+
+function hasSeenTierPopupLocal(uid: string): boolean {
+  if (typeof window === 'undefined' || !uid) return false;
+  try {
+    return window.localStorage.getItem(`${TIER_POPUP_STORAGE_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markSeenTierPopupLocal(uid: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.setItem(`${TIER_POPUP_STORAGE_PREFIX}${uid}`, '1');
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function isSyntheticAuthEmail(email?: string | null): boolean {
   return Boolean(email && email.toLowerCase().endsWith(SYNTHETIC_EMAIL_SUFFIX));
@@ -206,6 +228,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalView, setAuthModalView] = useState<AuthModalView>('login');
   const [pendingEmailLinkPrompt, setPendingEmailLinkPrompt] = useState(false);
+  const [showTierWelcomePopup, setShowTierWelcomePopup] = useState(false);
 
   const portOneSyncedRef = useRef(false);
   const pendingSignupPromiseRef = useRef<Promise<void> | null>(null);
@@ -292,7 +315,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             ),
             photoURL: trim(u.photoURL || '', 1000),
             phone: '',
-            membershipStatus: 'guest' as const,
+            membershipStatus: 'basic' as const,
+            tierPopupSeen: false,
             cart: [],
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -306,11 +330,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             displayName: initialDoc.displayName,
             photoURL: initialDoc.photoURL || undefined,
             phone: '',
-            membershipStatus: 'guest',
+            membershipStatus: 'basic',
+            tierPopupSeen: false,
             cart: [],
             createdAt: now,
             updatedAt: now,
           });
+          if (!hasSeenTierPopupLocal(u.uid)) {
+            setShowTierWelcomePopup(true);
+          }
           if (initialDoc.email) {
             ensureEmailLookupDoc(u.uid, initialDoc.email, detectedProvider).catch(() => undefined);
           }
@@ -320,6 +348,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const savedProvider = (d.authProvider as AuthProviderType | undefined) || detectedProvider;
           const savedEmail =
             typeof d.email === 'string' && !isSyntheticAuthEmail(d.email) ? d.email : publicAuthEmail;
+          const seenInDb = Boolean(d.tierPopupSeen);
+          const seen = seenInDb || hasSeenTierPopupLocal(u.uid);
+          if (seenInDb) {
+            markSeenTierPopupLocal(u.uid);
+          }
           setProfile({
             uid: String(d.uid || u.uid),
             memberId: savedMemberId,
@@ -328,15 +361,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             displayName: String(d.displayName || savedMemberId || u.displayName || '회원'),
             photoURL: d.photoURL || u.photoURL || undefined,
             phone: d.phone || '',
-            membershipStatus: d.membershipStatus === 'member' ? 'member' : 'guest',
+            membershipStatus: normalizeMembershipTier(d.membershipStatus),
             membershipNote: typeof d.membershipNote === 'string' ? d.membershipNote : undefined,
             membershipUpdatedAt: typeof d.membershipUpdatedAt === 'string' ? d.membershipUpdatedAt : undefined,
             pricingOverride: d.pricingOverride ? sanitizePricingOverride(d.pricingOverride) : undefined,
+            tierPopupSeen: seen,
             shippingAddress: d.shippingAddress || undefined,
             cart: Array.isArray(d.cart) ? d.cart : [],
             createdAt: tsToIso(d.createdAt),
             updatedAt: tsToIso(d.updatedAt),
           });
+          setShowTierWelcomePopup(!seen);
           if (savedEmail) {
             ensureEmailLookupDoc(u.uid, savedEmail, savedProvider, savedMemberId).catch(() => undefined);
           }
@@ -407,6 +442,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } else {
         setProfile(null);
         setIsAdmin(false);
+        setShowTierWelcomePopup(false);
       }
       setAuthReady(true);
     });
@@ -473,7 +509,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             displayName: verifiedName,
             photoURL: verifiedPhoto,
             phone: verifiedPhone,
-            membershipStatus: 'guest',
+            membershipStatus: 'basic',
+            tierPopupSeen: false,
             cart: [],
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -485,13 +522,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             displayName: verifiedName,
             photoURL: verifiedPhoto || undefined,
             phone: verifiedPhone,
-            membershipStatus: 'guest',
+            membershipStatus: 'basic',
+            tierPopupSeen: false,
             cart: [],
             createdAt: now,
             updatedAt: now,
           });
+          if (!hasSeenTierPopupLocal(authedUser.uid)) {
+            setShowTierWelcomePopup(true);
+          }
         } else {
           const prev = existingSnap.data();
+          const seenInDb = Boolean(prev.tierPopupSeen);
+          const seen = seenInDb || hasSeenTierPopupLocal(authedUser.uid);
+          if (seenInDb) {
+            markSeenTierPopupLocal(authedUser.uid);
+          }
           const patch: Record<string, unknown> = {
             authProvider: provider,
             updatedAt: serverTimestamp(),
@@ -517,15 +563,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             displayName: String(patch.displayName ?? prev.displayName ?? verifiedName),
             photoURL: String(patch.photoURL ?? prev.photoURL ?? '') || undefined,
             phone: String(patch.phone ?? prev.phone ?? ''),
-            membershipStatus: prev.membershipStatus === 'member' ? 'member' : 'guest',
+            membershipStatus: normalizeMembershipTier(prev.membershipStatus),
             membershipNote: typeof prev.membershipNote === 'string' ? prev.membershipNote : undefined,
             membershipUpdatedAt: typeof prev.membershipUpdatedAt === 'string' ? prev.membershipUpdatedAt : undefined,
             pricingOverride: prev.pricingOverride ? sanitizePricingOverride(prev.pricingOverride) : undefined,
+            tierPopupSeen: seen,
             shippingAddress: prev.shippingAddress || undefined,
             cart: Array.isArray(prev.cart) ? prev.cart : [],
             createdAt: tsToIso(prev.createdAt),
             updatedAt: now,
           });
+          setShowTierWelcomePopup(!seen);
         }
 
         if (verifiedEmail) {
@@ -905,7 +953,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         displayName: finalName,
         photoURL: '',
         phone: cleanPhone,
-        membershipStatus: 'guest',
+        membershipStatus: 'basic',
+        tierPopupSeen: false,
         cart: [],
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -944,7 +993,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         email: cleanEmail,
         displayName: finalName,
         phone: cleanPhone,
-        membershipStatus: 'guest',
+        membershipStatus: 'basic',
+        tierPopupSeen: false,
         ...(hasAddress
           ? {
               shippingAddress: {
@@ -959,6 +1009,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         createdAt: now,
         updatedAt: now,
       });
+      if (!hasSeenTierPopupLocal(cred.user.uid)) {
+        setShowTierWelcomePopup(true);
+      }
 
       sendEmailVerification(cred.user).catch(() => undefined);
       setAuthModalOpen(false);
@@ -1182,6 +1235,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await firebaseSignOut(auth);
       setProfile(null);
       setIsAdmin(false);
+      setShowTierWelcomePopup(false);
     } finally {
       setBusy(false);
     }
@@ -1249,7 +1303,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const isMember = Boolean(user && profile?.membershipStatus === 'member');
+  const dismissTierWelcomePopup = useCallback(async () => {
+    setShowTierWelcomePopup(false);
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    markSeenTierPopupLocal(uid);
+    setProfile((prev) => (prev ? { ...prev, tierPopupSeen: true } : prev));
+    try {
+      await updateDoc(doc(db, 'users', uid), {
+        tierPopupSeen: true,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // localStorage already persists dismissal on this browser even if Firestore write fails
+    }
+  }, []);
+
+  const memberTier: ActiveMembershipTier = user
+    ? normalizeMembershipTier(profile?.membershipStatus ?? 'basic')
+    : 'guest';
+  const isMember = Boolean(user && memberTier !== 'guest');
 
   const value = useMemo<AuthContextType>(
     () => ({
@@ -1257,6 +1330,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile,
       isAdmin,
       isMember,
+      memberTier,
       authReady,
       busy,
       error,
@@ -1281,6 +1355,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signOut,
       updateProfile,
       syncCart,
+      showTierWelcomePopup,
+      dismissTierWelcomePopup,
       clearError,
     }),
     [
@@ -1288,6 +1364,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile,
       isAdmin,
       isMember,
+      memberTier,
       authReady,
       busy,
       error,
@@ -1311,6 +1388,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signOut,
       updateProfile,
       syncCart,
+      showTierWelcomePopup,
+      dismissTierWelcomePopup,
       clearError,
     ],
   );

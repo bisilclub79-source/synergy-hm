@@ -411,7 +411,7 @@ export function DashboardPage({ onNav }: { onNav: (tab: AdminTab) => void }) {
                     </td>
                     <td className="px-4 py-3">
                       <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-700">
-                        {ORDER_STATUS_LABEL[o.status]}
+                        {o.status === 'PAID' ? '배송준비중' : ORDER_STATUS_LABEL[o.status]}
                       </span>
                     </td>
                     <td className="px-6 py-3 text-right text-xs text-gray-400">

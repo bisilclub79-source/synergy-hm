@@ -52,7 +52,7 @@ export function HeroBanner({
   onScrollToCatalog,
 }: HeroBannerProps) {
   const { lang } = useI18n();
-  const { user, isMember } = useAuth();
+  const { user, isMember, memberTier } = useAuth();
   const { config } = useCatalog();
   const isKo = lang === 'ko';
 
@@ -259,7 +259,7 @@ export function HeroBanner({
   const currentSlide = slides[activeIndex] ?? slides[0];
   const currentTarget = targetBySlideId[currentSlide.id] ?? null;
   const targetPriceInfo = currentTarget
-    ? getVisiblePrices(currentTarget, isMember, config.pricingDisplay, Boolean(user))
+    ? getVisiblePrices(currentTarget, memberTier, config.pricingDisplay, Boolean(user))
     : null;
 
   const goPrev = () => {

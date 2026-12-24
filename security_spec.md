@@ -5,6 +5,7 @@
 1. **Identity & Role Integrity**:
    - Admin privileges are NEVER trusted from client claims. `isAdmin()` requires `request.auth != null`, `request.auth.token.email_verified == true`, and either the bootstrapped admin email (`bisilclub79@gmail.com`) or an existing `/admins/{uid}` document.
    - Regular users can NEVER write to `/admins/{id}`, `/products/{id}`, `/productInternal/{id}`, `/settings/{id}`, or `/meta/{id}`.
+   - On `/users/{uid}` creation, non-admin signups may only initialize `membershipStatus` to `'basic'` (default signup tier) or `'guest'`; self-assigning `'welcome'`, `'premium'`, or `'vip'` on create or modifying `membershipStatus` on update is strictly forbidden and returns `PERMISSION_DENIED`.
 2. **PII Isolation**:
    - `/users/{userId}` contains private customer PII (`email`, `phone`, `shippingAddress`). Only `isOwner(userId)` or `isAdmin()` may read it. Non-admins cannot list `/users`.
    - `/orders/{orderId}` contains customer PII (`customer`, `shippingAddress`). `get` and `list` require `resource.data.userId == request.auth.uid || isAdmin()`.

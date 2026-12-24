@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
+  Award,
   Check,
+  Crown,
   Percent,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   ShieldCheck,
@@ -23,18 +27,31 @@ import {
   updateUserMembershipAdmin,
 } from '../lib/firestoreStore';
 import {
-  calculateDiscountedPrice,
+  ALL_MEMBERSHIP_STAGES,
+  clampDiscountAmount,
   clampDiscountRate,
   DEFAULT_PRICING_DISPLAY,
-  getCommonMemberPolicy,
+  DEFAULT_TIER_RULES,
+  formatTierRuleBenefit,
+  getTierRules,
+  MEMBER_TIERS,
+  MEMBERSHIP_STAGE_LABEL,
+  MEMBERSHIP_STAGE_SHORT_LABEL,
+  normalizeMembershipTier,
+  previewTierSamplePrice,
+  resolveEffectiveMemberRule,
 } from '../lib/pricing';
 import { NumericInput } from '../components/NumericInput';
+import { StickyScrollTable } from './StickyScrollTable';
 import type {
-  MemberPricingType,
-  MembershipStatus,
+  ActiveMembershipTier,
+  MemberTier,
   OrderRecord,
   OrderStatus,
   PricingDisplaySettings,
+  TierPricingRule,
+  TierRuleMode,
+  TierRulesMap,
   UserProfile,
 } from '../types';
 
@@ -48,20 +65,71 @@ const PROVIDER_LABEL: Record<string, string> = {
 
 const PAID_STATUSES: OrderStatus[] = ['PAID', 'PREPARING', 'SHIPPED', 'DELIVERED'];
 const QUICK_RATES = [5, 10, 15, 20, 25, 30];
+const QUICK_AMOUNTS = [3000, 5000, 10000, 20000, 30000];
+
+const TIER_BADGE_STYLE: Record<ActiveMembershipTier, string> = {
+  guest: 'bg-gray-100 text-gray-600 border-gray-200',
+  basic: 'bg-brand-soft text-brand-dark border-brand/30',
+  welcome: 'bg-sky-50 text-sky-700 border-sky-200',
+  premium: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  vip: 'bg-amber-50 text-amber-800 border-amber-300',
+};
+
+const TIER_ACTIVE_BTN_STYLE: Record<ActiveMembershipTier, string> = {
+  guest: 'bg-gray-900 text-white shadow-xs',
+  basic: 'bg-brand text-white shadow-xs',
+  welcome: 'bg-sky-600 text-white shadow-xs',
+  premium: 'bg-indigo-600 text-white shadow-xs',
+  vip: 'bg-amber-600 text-white shadow-xs',
+};
+
+const TIER_CARD_ACCENT: Record<
+  MemberTier,
+  { border: string; badge: string; desc: string }
+> = {
+  basic: {
+    border: 'border-brand/35 bg-brand-soft/20',
+    badge: 'bg-brand-soft text-brand-dark border-brand/30',
+    desc: '회원가입 즉시 자동 부여 (초기 5%)',
+  },
+  welcome: {
+    border: 'border-sky-200 bg-sky-50/40',
+    badge: 'bg-sky-100/80 text-sky-800 border-sky-200',
+    desc: '2단계 웰컴 멤버십 (초기 10%)',
+  },
+  premium: {
+    border: 'border-indigo-200 bg-indigo-50/40',
+    badge: 'bg-indigo-100/80 text-indigo-800 border-indigo-200',
+    desc: '3단계 프리미엄 멤버십 (초기 20%)',
+  },
+  vip: {
+    border: 'border-amber-300 bg-amber-50/45',
+    badge: 'bg-amber-100 text-amber-900 border-amber-300',
+    desc: '최상위 VIP 멤버십 (초기 30%)',
+  },
+};
+
+function areTierRulesEqual(a: TierRulesMap, b: TierRulesMap): boolean {
+  return MEMBER_TIERS.every(
+    (t) =>
+      a[t].mode === b[t].mode &&
+      clampDiscountRate(a[t].discountRate) === clampDiscountRate(b[t].discountRate) &&
+      clampDiscountAmount(a[t].discountAmount) === clampDiscountAmount(b[t].discountAmount),
+  );
+}
 
 export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings?: () => void }) {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [pricingDisplay, setPricingDisplay] = useState<PricingDisplaySettings>(DEFAULT_PRICING_DISPLAY);
-  const [commonTypeDraft, setCommonTypeDraft] = useState<MemberPricingType>('eagles');
-  const [commonRateDraft, setCommonRateDraft] = useState<number>(10);
+  const [tierRulesDraft, setTierRulesDraft] = useState<TierRulesMap>(() => getTierRules(DEFAULT_PRICING_DISPLAY));
   const [savingCommon, setSavingCommon] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
   const [q, setQ] = useState('');
-  const [filter, setFilter] = useState<'all' | MembershipStatus>('all');
+  const [filter, setFilter] = useState<'all' | ActiveMembershipTier>('all');
   const [savingUid, setSavingUid] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
@@ -80,9 +148,7 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
         setOrders(orderList);
         const pd = settings?.pricingDisplay ?? DEFAULT_PRICING_DISPLAY;
         setPricingDisplay(pd);
-        const common = getCommonMemberPolicy(pd);
-        setCommonTypeDraft(common.type);
-        setCommonRateDraft(common.discountRate);
+        setTierRulesDraft(getTierRules(pd));
 
         const nextMemos: Record<string, string> = {};
         userList.forEach((u) => {
@@ -97,10 +163,18 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
 
   useEffect(load, []);
 
-  const commonPolicy = useMemo(() => getCommonMemberPolicy(pricingDisplay), [pricingDisplay]);
-  const commonDirty =
-    commonTypeDraft !== commonPolicy.type ||
-    (commonTypeDraft === 'discount_rate' && clampDiscountRate(commonRateDraft) !== commonPolicy.discountRate);
+  const savedTierRules = useMemo(() => getTierRules(pricingDisplay), [pricingDisplay]);
+  const commonDirty = useMemo(
+    () => !areTierRulesEqual(tierRulesDraft, savedTierRules),
+    [tierRulesDraft, savedTierRules],
+  );
+
+  const patchTierRule = (tier: MemberTier, patch: Partial<TierPricingRule>) => {
+    setTierRulesDraft((prev) => ({
+      ...prev,
+      [tier]: { ...prev[tier], ...patch },
+    }));
+  };
 
   const orderStatsByUid = useMemo(() => {
     const map: Record<string, { count: number; total: number }> = {};
@@ -114,20 +188,26 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
   }, [orders]);
 
   const counts = useMemo(() => {
-    const memberCount = users.filter((u) => u.membershipStatus === 'member').length;
-    return {
+    const c: Record<'total' | ActiveMembershipTier, number> = {
       total: users.length,
-      member: memberCount,
-      guest: users.length - memberCount,
+      guest: 0,
+      basic: 0,
+      welcome: 0,
+      premium: 0,
+      vip: 0,
     };
+    for (const u of users) {
+      const stage = normalizeMembershipTier(u.membershipStatus);
+      c[stage] += 1;
+    }
+    return c;
   }, [users]);
 
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
     return users.filter((u) => {
-      const status: MembershipStatus = u.membershipStatus === 'member' ? 'member' : 'guest';
-      if (filter === 'member' && status !== 'member') return false;
-      if (filter === 'guest' && status !== 'guest') return false;
+      const stage = normalizeMembershipTier(u.membershipStatus);
+      if (filter !== 'all' && stage !== filter) return false;
       if (!s) return true;
       const cleanEmail = isSyntheticAuthEmail(u.email) ? '' : (u.email || '').toLowerCase();
       return (
@@ -156,24 +236,33 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
     setSelectedUids((prev) => (prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid]));
   };
 
-  const handleSaveCommonPricing = async () => {
+  const handleResetDefaultTierRules = () => {
+    setTierRulesDraft({
+      basic: { ...DEFAULT_TIER_RULES.basic },
+      welcome: { ...DEFAULT_TIER_RULES.welcome },
+      premium: { ...DEFAULT_TIER_RULES.premium },
+      vip: { ...DEFAULT_TIER_RULES.vip },
+    });
+  };
+
+  const handleSaveTierPricing = async () => {
     setSavingCommon(true);
     setErr('');
     setNotice('');
     try {
-      const rate = clampDiscountRate(commonRateDraft);
       const saved = await updatePricingDisplayAdmin({
-        memberPricingType: commonTypeDraft,
-        memberDiscountRate: rate,
+        tierRules: tierRulesDraft,
+        memberPricingType: tierRulesDraft.basic.mode === 'eagles' ? 'eagles' : 'discount_rate',
+        memberDiscountRate: clampDiscountRate(tierRulesDraft.basic.discountRate),
       });
       setPricingDisplay(saved);
-      setNotice(
-        commonTypeDraft === 'eagles'
-          ? '공통회원가가 [이글스 가격]으로 저장되었습니다. (제품별 노출회원가가 별도 지정되지 않은 모든 상품에 적용)'
-          : `공통회원가가 [일반가 ${rate}% 할인]으로 저장되었습니다. (제품별 노출회원가가 별도 지정되지 않은 모든 상품에 적용)`,
-      );
+      setTierRulesDraft(getTierRules(saved));
+      const summary = MEMBER_TIERS.map(
+        (t) => `${MEMBERSHIP_STAGE_LABEL[t]} ${formatTierRuleBenefit(tierRulesDraft[t])}`,
+      ).join(' · ');
+      setNotice(`단계별 회원 할인 설정이 저장되었습니다. (${summary})`);
     } catch (e: any) {
-      setErr(e?.message || '공통회원가 설정 저장에 실패했습니다.');
+      setErr(e?.message || '단계별 할인 설정 저장에 실패했습니다.');
     } finally {
       setSavingCommon(false);
     }
@@ -181,7 +270,7 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
 
   const persistUserUpdate = async (
     u: UserProfile,
-    nextStatus: MembershipStatus,
+    nextStage: ActiveMembershipTier,
     successMessage: string,
   ) => {
     setSavingUid(u.uid);
@@ -190,7 +279,7 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
     try {
       const note = memoDrafts[u.uid] ?? u.membershipNote ?? '';
       const updated = await updateUserMembershipAdmin(u.uid, {
-        membershipStatus: nextStatus,
+        membershipStatus: nextStage,
         membershipNote: note,
       });
       setUsers((prev) =>
@@ -213,35 +302,35 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
     }
   };
 
-  const handleSetMembership = async (u: UserProfile, nextStatus: MembershipStatus) => {
-    const currentStatus: MembershipStatus = u.membershipStatus === 'member' ? 'member' : 'guest';
-    if (currentStatus === nextStatus) return;
+  const handleSetMembership = async (u: UserProfile, nextStage: ActiveMembershipTier) => {
+    const currentStage = normalizeMembershipTier(u.membershipStatus);
+    if (currentStage === nextStage) return;
     await persistUserUpdate(
       u,
-      nextStatus,
-      `"${u.displayName}" 고객을 [${nextStatus === 'member' ? '회원' : '비회원'}] 자격으로 변경했습니다.`,
+      nextStage,
+      `"${u.displayName}" 고객을 [${MEMBERSHIP_STAGE_LABEL[nextStage]}] 단계로 변경했습니다.`,
     );
   };
 
   const handleSaveMemo = async (u: UserProfile) => {
-    const status: MembershipStatus = u.membershipStatus === 'member' ? 'member' : 'guest';
-    await persistUserUpdate(u, status, `"${u.displayName}" 고객의 메모가 저장되었습니다.`);
+    const stage = normalizeMembershipTier(u.membershipStatus);
+    await persistUserUpdate(u, stage, `"${u.displayName}" 고객의 메모가 저장되었습니다.`);
   };
 
-  const handleBulkAction = async (action: 'member' | 'guest') => {
+  const handleBulkAction = async (targetStage: ActiveMembershipTier) => {
     if (selectedUids.length === 0) return;
     setBulkBusy(true);
     setErr('');
     setNotice('');
     try {
-      const count = await bulkUpdateUsersMembershipAdmin(selectedUids, { membershipStatus: action });
+      const count = await bulkUpdateUsersMembershipAdmin(selectedUids, {
+        membershipStatus: targetStage,
+      });
       setUsers((prev) =>
-        prev.map((u) => (selectedUids.includes(u.uid) ? { ...u, membershipStatus: action } : u)),
+        prev.map((u) => (selectedUids.includes(u.uid) ? { ...u, membershipStatus: targetStage } : u)),
       );
       setNotice(
-        action === 'member'
-          ? `선택한 ${count}명 고객을 일괄 [회원] 자격으로 변경했습니다.`
-          : `선택한 ${count}명 고객을 일괄 [비회원] 자격으로 변경했습니다.`,
+        `선택한 ${count}명 고객을 일괄 [${MEMBERSHIP_STAGE_LABEL[targetStage]}] 단계로 변경했습니다.`,
       );
       setSelectedUids([]);
     } catch (e: any) {
@@ -253,11 +342,12 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
 
   return (
     <div className="space-y-5">
+      {/* 1. Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">고객관리</h1>
+          <h1 className="text-2xl font-bold text-gray-900">고객관리 · 단계별 회원 할인</h1>
           <p className="text-sm text-gray-500 mt-0.5">
-            고객별 <b>회원 / 비회원</b> 자격을 부여하고 전체 회원 공통 할인 기준을 관리합니다.
+            <b>비회원 → 회원(베이직) → 회원(웰컴) → 회원(프리미엄) → 회원(VIP)</b> 5단계 자격과 단계별 할인율(%)·할인가격(원)을 관리합니다.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -283,202 +373,283 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
         </div>
       </div>
 
-      {/* 공통회원가 일괄 적용 설정 카드 */}
+      {/* 2. 단계별 회원 할인율 · 할인가격 설정 카드 (Focus Mode Selector 2) */}
       <div className="bg-white border border-brand/30 rounded-2xl p-5 space-y-4 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-dark">
               <Percent className="w-3.5 h-3.5 text-brand" />
-              공통회원가 일괄 설정 (회원 전체 기본 적용)
+              단계별 회원 할인율(%) · 할인가격(원) 일괄 설정
             </div>
             <p className="text-xs text-gray-500 leading-relaxed">
-              <b>회원</b> 자격 고객에게 적용되는 기본 회원가 기준입니다. 개별 제품마다 다른 할인율(%)이나 할인가격을 지정하려면 <b>제품관리 → 노출회원가</b>에서 설정할 수 있습니다.
+              회원가입 시 즉시 <b>회원(베이직)</b>이 자동 부여됩니다. 각 단계별로 <b>할인율(%)</b> 또는 <b>할인가격(원 차감)</b>을 지정할 수 있으며, 특정 제품만 다르게 지정하려면 <b>제품관리 → 편집 → 단계별 노출회원가</b>에서 개별 설정할 수 있습니다.
             </p>
+            {/* 5-Stage Progression Strip */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] font-bold">
+              <span className="px-2.5 py-1 rounded-lg border bg-gray-100 text-gray-700 border-gray-200">
+                비회원 (일반가 0%)
+              </span>
+              <ArrowRight className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+              {MEMBER_TIERS.map((tier, idx) => (
+                <div key={tier} className="inline-flex items-center gap-1.5">
+                  <span className={`px-2.5 py-1 rounded-lg border ${TIER_BADGE_STYLE[tier]}`}>
+                    {MEMBERSHIP_STAGE_LABEL[tier]} · {formatTierRuleBenefit(tierRulesDraft[tier])}
+                    {tier === 'basic' ? ' (가입 즉시)' : ''}
+                  </span>
+                  {idx < MEMBER_TIERS.length - 1 && (
+                    <ArrowRight className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
-          <span className="px-3 py-1 rounded-full bg-brand-soft text-brand-dark text-xs font-bold border border-brand/25 shrink-0">
-            현재 공통회원가: {commonPolicy.summaryLabel}
-          </span>
+
+          <button
+            type="button"
+            onClick={handleResetDefaultTierRules}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-gray-200 bg-gray-50 text-[11px] font-bold text-gray-600 hover:bg-gray-100 shrink-0"
+          >
+            <RotateCcw className="w-3 h-3" />
+            초기값 복원 (5%·10%·20%·30%)
+          </button>
         </div>
 
-        <div className="grid md:grid-cols-2 gap-3">
-          {/* Option A: 자유 할인율 (%) */}
-          <div
-            onClick={() => setCommonTypeDraft('discount_rate')}
-            className={`rounded-xl border p-4 cursor-pointer transition-all space-y-3 ${
-              commonTypeDraft === 'discount_rate'
-                ? 'border-brand bg-brand-soft/30 ring-1 ring-brand/20'
-                : 'border-gray-200 bg-gray-50/50 hover:border-gray-300'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="commonPricingType"
-                  checked={commonTypeDraft === 'discount_rate'}
-                  onChange={() => setCommonTypeDraft('discount_rate')}
-                  className="accent-brand"
-                />
-                <span className="text-sm font-bold text-gray-900">일반가 대비 할인율 (%) 직접 입력</span>
-              </div>
-              {commonTypeDraft === 'discount_rate' && (
-                <span className="text-[11px] font-bold text-brand-dark">선택됨</span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
-              <div className="inline-flex items-center gap-1.5 bg-white border border-gray-300 rounded-lg px-2.5 h-9 focus-within:border-brand">
-                <NumericInput
-                  value={commonRateDraft}
-                  min={0}
-                  max={99}
-                  onChange={(v) => {
-                    setCommonTypeDraft('discount_rate');
-                    setCommonRateDraft(v);
-                  }}
-                  placeholder="0"
-                  aria-label="공통회원가 할인율"
-                  className="w-14 text-right text-sm font-extrabold text-gray-900 outline-none tabular-nums"
-                />
-                <span className="text-xs font-bold text-gray-500">% 할인</span>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {QUICK_RATES.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => {
-                      setCommonTypeDraft('discount_rate');
-                      setCommonRateDraft(r);
-                    }}
-                    className={`h-8 px-2.5 rounded-lg text-xs font-bold border transition-colors ${
-                      commonTypeDraft === 'discount_rate' && commonRateDraft === r
-                        ? 'bg-brand text-white border-brand'
-                        : 'bg-white text-gray-600 border-gray-200 hover:border-brand/50'
-                    }`}
-                  >
-                    {r}%
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="text-[11px] text-gray-500 tabular-nums">
-              예시: 일반가 100,000원 → <b className="text-brand-dark">{won(calculateDiscountedPrice(100000, commonRateDraft))}</b>
-            </div>
-          </div>
+        {/* 4-Tier Configuration Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+          {MEMBER_TIERS.map((tier) => {
+            const rule = tierRulesDraft[tier];
+            const accent = TIER_CARD_ACCENT[tier];
+            const samplePrice = previewTierSamplePrice(100000, rule);
 
-          {/* Option B: 이글스 가격 */}
-          <div
-            onClick={() => setCommonTypeDraft('eagles')}
-            className={`rounded-xl border p-4 cursor-pointer transition-all flex flex-col justify-between space-y-2 ${
-              commonTypeDraft === 'eagles'
-                ? 'border-brand bg-brand-soft/30 ring-1 ring-brand/20'
-                : 'border-gray-200 bg-gray-50/50 hover:border-gray-300'
-            }`}
-          >
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <input
-                    type="radio"
-                    name="commonPricingType"
-                    checked={commonTypeDraft === 'eagles'}
-                    onChange={() => setCommonTypeDraft('eagles')}
-                    className="accent-brand"
-                  />
-                  <span className="text-sm font-bold text-gray-900 inline-flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-brand" />
-                    이글스 가격 (제품별 특별 지정가)
-                  </span>
+            return (
+              <div
+                key={tier}
+                className={`rounded-xl border p-4 flex flex-col justify-between space-y-3 transition-all ${accent.border}`}
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <span className={`px-2 py-0.5 rounded-md text-xs font-extrabold border ${accent.badge}`}>
+                          {MEMBERSHIP_STAGE_LABEL[tier]}
+                        </span>
+                        {tier === 'vip' && <Crown className="w-3.5 h-3.5 text-amber-600" />}
+                      </div>
+                      <p className="text-[11px] text-gray-500 mt-1">{accent.desc}</p>
+                    </div>
+                  </div>
+
+                  {/* Mode Switcher: 할인율(%) | 할인가격(원) | 이글스 */}
+                  <div className="grid grid-cols-3 rounded-lg border border-gray-200 bg-white p-0.5 text-[11px] font-bold">
+                    {(
+                      [
+                        ['rate', '할인율(%)'],
+                        ['price', '할인가격(원)'],
+                        ['eagles', '이글스가'],
+                      ] as [TierRuleMode, string][]
+                    ).map(([m, label]) => {
+                      const active = rule.mode === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => patchTierRule(tier, { mode: m })}
+                          className={`h-7 rounded-md transition-colors ${
+                            active
+                              ? 'bg-gray-900 text-white shadow-2xs'
+                              : 'text-gray-500 hover:text-gray-900'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Mode Input Controls */}
+                  {rule.mode === 'rate' && (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-1.5 bg-white border border-gray-300 rounded-lg px-2.5 h-9 focus-within:border-brand">
+                        <NumericInput
+                          value={rule.discountRate}
+                          min={0}
+                          max={99}
+                          onChange={(val) => patchTierRule(tier, { mode: 'rate', discountRate: val })}
+                          placeholder="0"
+                          aria-label={`${MEMBERSHIP_STAGE_LABEL[tier]} 할인율`}
+                          className="flex-1 text-right text-sm font-extrabold text-gray-900 outline-none tabular-nums bg-transparent"
+                        />
+                        <span className="text-xs font-bold text-gray-500 shrink-0">% 할인</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {QUICK_RATES.map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => patchTierRule(tier, { mode: 'rate', discountRate: r })}
+                            className={`h-6 px-2 rounded-md text-[11px] font-bold border transition-colors ${
+                              rule.discountRate === r
+                                ? 'bg-brand text-white border-brand'
+                                : 'bg-white text-gray-600 border-gray-200 hover:border-brand/50'
+                            }`}
+                          >
+                            {r}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {rule.mode === 'price' && (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-1.5 bg-white border border-gray-300 rounded-lg px-2.5 h-9 focus-within:border-brand">
+                        <NumericInput
+                          value={rule.discountAmount}
+                          min={0}
+                          max={100000000}
+                          onChange={(val) => patchTierRule(tier, { mode: 'price', discountAmount: val })}
+                          placeholder="0"
+                          aria-label={`${MEMBERSHIP_STAGE_LABEL[tier]} 할인 금액`}
+                          className="flex-1 text-right text-sm font-extrabold text-gray-900 outline-none tabular-nums bg-transparent"
+                        />
+                        <span className="text-xs font-bold text-gray-500 shrink-0">원 할인</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {QUICK_AMOUNTS.map((amt) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => patchTierRule(tier, { mode: 'price', discountAmount: amt })}
+                            className={`h-6 px-1.5 rounded-md text-[10.5px] font-bold border transition-colors tabular-nums ${
+                              rule.discountAmount === amt
+                                ? 'bg-brand text-white border-brand'
+                                : 'bg-white text-gray-600 border-gray-200 hover:border-brand/50'
+                            }`}
+                          >
+                            -{(amt / 1000).toLocaleString()}천
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {rule.mode === 'eagles' && (
+                    <div className="rounded-lg bg-white/90 border border-gray-200 p-2.5 text-[11px] text-gray-600 leading-relaxed">
+                      <span className="inline-flex items-center gap-1 font-bold text-gray-900">
+                        <Sparkles className="w-3 h-3 text-brand" />
+                        이글스 가격 적용
+                      </span>
+                      <p className="mt-0.5 text-gray-500">
+                        제품관리의 제품별 <b>이글스 가격</b>을 이 단계 회원가로 적용합니다.
+                      </p>
+                    </div>
+                  )}
                 </div>
-                {commonTypeDraft === 'eagles' && (
-                  <span className="text-[11px] font-bold text-brand-dark">선택됨</span>
-                )}
+
+                <div className="pt-2 border-t border-black/5 flex items-center justify-between text-[11px] tabular-nums">
+                  <span className="text-gray-500">예: 일반가 100,000원</span>
+                  <b className="text-gray-900 font-extrabold">→ {won(samplePrice)}</b>
+                </div>
               </div>
-              <p className="text-xs text-gray-500 leading-relaxed pl-5">
-                제품관리의 <b>이글스 가격</b> 칸에 입력된 제품별 특별 가격을 공통회원가로 일괄 적용합니다. (이글스 가격 미설정 제품은 일반가 적용)
-              </p>
-            </div>
-            <div className="text-[11px] text-gray-500 pl-5">
-              제품관리 → 각 제품의 <b className="text-gray-800">이글스 가격</b> 기준
-            </div>
-          </div>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex items-center gap-1.5 text-[11px] text-gray-500">
             <ShieldCheck className="w-3.5 h-3.5 text-brand shrink-0" />
-            <span>정기구독(오토십) 유무와는 별개로 회원 자격 고객에게 즉시 적용됩니다.</span>
+            <span>
+              신규 회원가입 고객은 가입 즉시 <b>회원(베이직)</b>으로 시작하며, 아래 목록에서 고객별로 언제든 단계를 변경할 수 있습니다.
+            </span>
           </div>
           <button
             type="button"
             disabled={savingCommon || !commonDirty}
-            onClick={handleSaveCommonPricing}
+            onClick={handleSaveTierPricing}
             className="h-9 px-4 rounded-xl bg-brand text-white text-xs font-bold hover:bg-brand-dark disabled:opacity-40 inline-flex items-center gap-1.5"
           >
             <Save className="w-3.5 h-3.5" />
-            {savingCommon ? '저장 중…' : '공통회원가 저장'}
+            {savingCommon ? '저장 중…' : '단계별 할인 설정 저장'}
           </button>
         </div>
       </div>
 
-      {/* Summary KPIs */}
-      <div className="grid grid-cols-3 gap-3">
+      {/* 3. Summary KPIs */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         <button
           type="button"
           onClick={() => setFilter('all')}
-          className={`text-left rounded-2xl border p-4 transition-colors ${
-            filter === 'all' ? 'border-gray-900 bg-white ring-1 ring-gray-900/10' : 'border-gray-200 bg-white hover:border-gray-300'
+          className={`text-left rounded-2xl border p-3.5 transition-colors ${
+            filter === 'all'
+              ? 'border-gray-900 bg-white ring-1 ring-gray-900/10'
+              : 'border-gray-200 bg-white hover:border-gray-300'
           }`}
         >
-          <div className="flex items-center justify-between text-xs font-semibold text-gray-500">
-            <span>전체 가입 고객</span>
-            <Users className="w-4 h-4 text-gray-400" />
+          <div className="flex items-center justify-between text-[11px] font-semibold text-gray-500">
+            <span>전체 계정</span>
+            <Users className="w-3.5 h-3.5 text-gray-400" />
           </div>
-          <div className="text-2xl font-extrabold text-gray-900 mt-1.5 tabular-nums">{counts.total}명</div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter('member')}
-          className={`text-left rounded-2xl border p-4 transition-colors ${
-            filter === 'member' ? 'border-brand bg-brand-soft/30 ring-1 ring-brand/20' : 'border-gray-200 bg-white hover:border-brand/40'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-brand-dark">
-            <span>회원 (회원가 적용)</span>
-            <UserCheck className="w-4 h-4 text-brand" />
-          </div>
-          <div className="text-2xl font-extrabold text-brand-dark mt-1.5 tabular-nums">{counts.member}명</div>
+          <div className="text-xl font-extrabold text-gray-900 mt-1 tabular-nums">{counts.total}명</div>
         </button>
 
         <button
           type="button"
           onClick={() => setFilter('guest')}
-          className={`text-left rounded-2xl border p-4 transition-colors ${
-            filter === 'guest' ? 'border-gray-900 bg-gray-50 ring-1 ring-gray-900/10' : 'border-gray-200 bg-white hover:border-gray-300'
+          className={`text-left rounded-2xl border p-3.5 transition-colors ${
+            filter === 'guest'
+              ? 'border-gray-900 bg-gray-50 ring-1 ring-gray-900/10'
+              : 'border-gray-200 bg-white hover:border-gray-300'
           }`}
         >
-          <div className="flex items-center justify-between text-xs font-semibold text-gray-500">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-gray-500">
             <span>비회원 (일반가)</span>
-            <UserX className="w-4 h-4 text-gray-400" />
+            <UserX className="w-3.5 h-3.5 text-gray-400" />
           </div>
-          <div className="text-2xl font-extrabold text-gray-900 mt-1.5 tabular-nums">{counts.guest}명</div>
+          <div className="text-xl font-extrabold text-gray-900 mt-1 tabular-nums">{counts.guest}명</div>
         </button>
+
+        {MEMBER_TIERS.map((tier) => (
+          <button
+            key={tier}
+            type="button"
+            onClick={() => setFilter(tier)}
+            className={`text-left rounded-2xl border p-3.5 transition-colors ${
+              filter === tier
+                ? 'border-brand bg-brand-soft/30 ring-1 ring-brand/20'
+                : 'border-gray-200 bg-white hover:border-brand/40'
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold text-gray-700">
+              <span>{MEMBERSHIP_STAGE_LABEL[tier]}</span>
+              {tier === 'vip' ? (
+                <Crown className="w-3.5 h-3.5 text-amber-500" />
+              ) : tier === 'premium' ? (
+                <Award className="w-3.5 h-3.5 text-indigo-500" />
+              ) : (
+                <UserCheck className="w-3.5 h-3.5 text-brand" />
+              )}
+            </div>
+            <div className="text-xl font-extrabold text-gray-900 mt-1 tabular-nums">{counts[tier]}명</div>
+            <div className="text-[10.5px] text-gray-500 mt-0.5 truncate">
+              {formatTierRuleBenefit(savedTierRules[tier])}
+            </div>
+          </button>
+        ))}
       </div>
 
-      {notice && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm rounded-xl px-4 py-3 font-medium">
-          {notice}
-        </div>
-      )}
-      {err && (
-        <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl px-4 py-3">
-          {err}
-        </div>
-      )}
-
-      {/* Search, Filter & Bulk Actions Bar */}
+      {/* 4. Search, Filter & Bulk Actions Bar (+ Feedback Banner inside so table stays div:nth-of-type(5)) */}
       <div className="bg-white border border-gray-200 rounded-2xl p-4 space-y-3">
+        {notice && (
+          <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm rounded-xl px-4 py-2.5 font-medium">
+            {notice}
+          </div>
+        )}
+        {err && (
+          <div className="bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm rounded-xl px-4 py-2.5">
+            {err}
+          </div>
+        )}
+
         <div className="flex flex-wrap gap-3 items-center">
           <div className="relative flex-1 min-w-[220px]">
             <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -490,16 +661,21 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
             />
           </div>
           <div className="flex flex-wrap gap-1.5 text-xs font-semibold">
-            {([
-              ['all', `전체 (${counts.total})`],
-              ['member', `회원 (${counts.member})`],
-              ['guest', `비회원 (${counts.guest})`],
-            ] as const).map(([key, label]) => (
+            {(
+              [
+                ['all', `전체 (${counts.total})`],
+                ['guest', `비회원 (${counts.guest})`],
+                ['basic', `베이직 (${counts.basic})`],
+                ['welcome', `웰컴 (${counts.welcome})`],
+                ['premium', `프리미엄 (${counts.premium})`],
+                ['vip', `VIP (${counts.vip})`],
+              ] as const
+            ).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setFilter(key)}
-                className={`h-10 px-3.5 rounded-lg border transition-colors ${
+                className={`h-10 px-3 rounded-lg border transition-colors ${
                   filter === key
                     ? 'bg-gray-900 text-white border-gray-900'
                     : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
@@ -511,29 +687,24 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
           </div>
         </div>
 
-        {/* 일괄 자격 변경 바 */}
+        {/* 일괄 단계 변경 바 */}
         {selectedUids.length > 0 && (
           <div className="pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold text-gray-800">
-              선택된 고객 <b className="text-brand-dark">{selectedUids.length}명</b> 일괄 적용:
+              선택된 고객 <b className="text-brand-dark">{selectedUids.length}명</b> 단계 일괄 변경:
             </span>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={bulkBusy}
-                onClick={() => handleBulkAction('member')}
-                className="h-8 px-3 rounded-lg bg-brand text-white font-bold hover:bg-brand-dark disabled:opacity-50"
-              >
-                일괄 회원 전환
-              </button>
-              <button
-                type="button"
-                disabled={bulkBusy}
-                onClick={() => handleBulkAction('guest')}
-                className="h-8 px-3 rounded-lg bg-gray-900 text-white font-bold hover:bg-black disabled:opacity-50"
-              >
-                일괄 비회원 전환
-              </button>
+            <div className="flex flex-wrap gap-1.5">
+              {ALL_MEMBERSHIP_STAGES.map((stage) => (
+                <button
+                  key={stage}
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => handleBulkAction(stage)}
+                  className={`h-8 px-3 rounded-lg text-xs font-bold transition-colors disabled:opacity-50 ${TIER_ACTIVE_BTN_STYLE[stage]}`}
+                >
+                  {MEMBERSHIP_STAGE_LABEL[stage]}
+                </button>
+              ))}
               <button
                 type="button"
                 onClick={() => setSelectedUids([])}
@@ -546,7 +717,7 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
         )}
       </div>
 
-      {/* Customer List Table */}
+      {/* 5. Customer List Table (Focus Mode Selector 1 targets tbody > tr > td:nth-of-type(3)) */}
       <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden">
         {loading ? (
           <div className="p-10 text-center text-sm text-gray-400">Firestore에서 고객 목록 불러오는 중…</div>
@@ -555,11 +726,47 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
             {users.length === 0 ? '아직 가입한 고객이 없습니다.' : '검색 조건에 맞는 고객이 없습니다.'}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 text-xs text-gray-500">
+          <StickyScrollTable
+            maxHeightClass="max-h-[calc(100vh-300px)] min-h-[320px]"
+            footerHint={<span>총 {filtered.length}명 고객 표시</span>}
+            footerActions={
+              <>
+                {selectedUids.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-gray-700 mr-0.5">
+                      선택 {selectedUids.length}명:
+                    </span>
+                    {ALL_MEMBERSHIP_STAGES.map((stage) => (
+                      <button
+                        key={stage}
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={() => handleBulkAction(stage)}
+                        className={`h-7 px-2.5 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer ${TIER_ACTIVE_BTN_STYLE[stage]}`}
+                      >
+                        {MEMBERSHIP_STAGE_SHORT_LABEL[stage]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {commonDirty && (
+                  <button
+                    type="button"
+                    disabled={savingCommon}
+                    onClick={handleSaveTierPricing}
+                    className="h-8 px-3.5 rounded-lg bg-brand text-white text-xs font-bold hover:bg-brand-dark disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingCommon ? '저장 중…' : '단계별 할인 설정 저장'}
+                  </button>
+                )}
+              </>
+            }
+          >
+            <table className="min-w-[920px] w-full text-sm">
+              <thead className="sticky top-0 z-10 bg-gray-50 text-xs text-gray-500 shadow-[0_1px_0_0_rgba(229,231,235,1)]">
                 <tr>
-                  <th className="w-10 px-4 py-3 text-center">
+                  <th className="w-10 px-4 py-3 text-center bg-gray-50">
                     <input
                       type="checkbox"
                       checked={allFilteredSelected}
@@ -568,15 +775,17 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
                       className="accent-brand w-4 h-4"
                     />
                   </th>
-                  <th className="text-left px-3 py-3 font-semibold">고객 정보 · 자격</th>
-                  <th className="text-center px-3 py-3 font-semibold">회원 / 비회원</th>
-                  <th className="text-left px-4 py-3 font-semibold">관리자 메모</th>
+                  <th className="text-left px-3 py-3 font-semibold bg-gray-50">고객 정보 · 현재 등급</th>
+                  <th className="text-center px-3 py-3 font-semibold bg-gray-50">
+                    회원 단계 지정 (비회원 → 베이직 → 웰컴 → 프리미엄 → VIP)
+                  </th>
+                  <th className="text-left px-4 py-3 font-semibold bg-gray-50">관리자 메모</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {filtered.map((u) => {
-                  const status: MembershipStatus = u.membershipStatus === 'member' ? 'member' : 'guest';
-                  const isMember = status === 'member';
+                  const stage = normalizeMembershipTier(u.membershipStatus);
+                  const effectiveRule = resolveEffectiveMemberRule(stage, pricingDisplay);
                   const isBusy = savingUid === u.uid;
                   const cleanEmail = isSyntheticAuthEmail(u.email) ? '' : u.email;
                   const stats = orderStatsByUid[u.uid] ?? { count: 0, total: 0 };
@@ -595,7 +804,7 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
                         />
                       </td>
 
-                      <td className="px-3 py-4 min-w-[240px]">
+                      <td className="px-3 py-4 min-w-[230px]">
                         <div className="flex items-start gap-2.5">
                           {u.photoURL ? (
                             <img
@@ -612,14 +821,13 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-bold text-gray-900">{u.displayName}</span>
+                              {u.memberId && (
+                                <span className="text-[11px] font-mono text-gray-400">@{u.memberId}</span>
+                              )}
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                  isMember
-                                    ? 'bg-brand-soft text-brand-dark border-brand/30'
-                                    : 'bg-gray-100 text-gray-600 border-gray-200'
-                                }`}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${TIER_BADGE_STYLE[stage]}`}
                               >
-                                {isMember ? '회원' : '비회원'}
+                                {MEMBERSHIP_STAGE_LABEL[stage]}
                               </span>
                             </div>
                             <div className="text-[11px] text-gray-500 tabular-nums">
@@ -642,45 +850,38 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
                         </div>
                       </td>
 
-                      {/* 회원 / 비회원 자격 토글 */}
+                      {/* 5단계 자격 선택 셀 (Focus Mode CSS selector 1) */}
                       <td className="px-3 py-4">
                         <div className="flex flex-col items-center gap-1.5">
-                          <div className="inline-flex rounded-xl border border-gray-200 bg-gray-100 p-0.5">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleSetMembership(u, 'member')}
-                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
-                                isMember
-                                  ? 'bg-brand text-white shadow-xs'
-                                  : 'text-gray-500 hover:text-gray-900'
-                              }`}
-                            >
-                              {isMember && <Check className="w-3 h-3" />}
-                              회원
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleSetMembership(u, 'guest')}
-                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
-                                !isMember
-                                  ? 'bg-gray-900 text-white shadow-xs'
-                                  : 'text-gray-500 hover:text-gray-900'
-                              }`}
-                            >
-                              {!isMember && <Check className="w-3 h-3" />}
-                              비회원
-                            </button>
+                          <div className="inline-flex flex-wrap justify-center rounded-xl border border-gray-200 bg-gray-100 p-0.5 gap-0.5">
+                            {ALL_MEMBERSHIP_STAGES.map((optionStage) => {
+                              const active = stage === optionStage;
+                              return (
+                                <button
+                                  key={optionStage}
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleSetMembership(u, optionStage)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                                    active
+                                      ? TIER_ACTIVE_BTN_STYLE[optionStage]
+                                      : 'text-gray-600 hover:text-gray-900 hover:bg-white/70'
+                                  }`}
+                                >
+                                  {active && <Check className="w-3 h-3" />}
+                                  {MEMBERSHIP_STAGE_SHORT_LABEL[optionStage]}
+                                </button>
+                              );
+                            })}
                           </div>
-                          <span className="text-[11px] font-semibold text-gray-400 whitespace-nowrap">
-                            {isMember ? '회원가 적용' : '일반가 적용'}
+                          <span className="text-[11px] font-semibold text-gray-500 whitespace-nowrap tabular-nums">
+                            {effectiveRule.appliedLabel}
                           </span>
                         </div>
                       </td>
 
                       {/* 관리자 메모 */}
-                      <td className="px-4 py-4 min-w-[220px]">
+                      <td className="px-4 py-4 min-w-[210px]">
                         <div className="flex items-center gap-1.5">
                           <input
                             value={draftMemo}
@@ -707,7 +908,7 @@ export function CustomersPage({ onOpenPricingSettings }: { onOpenPricingSettings
                 })}
               </tbody>
             </table>
-          </div>
+          </StickyScrollTable>
         )}
       </div>
     </div>

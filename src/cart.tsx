@@ -37,14 +37,14 @@ export const isPurchasable = (p?: Product) => !!p && p.price > 0 && (p.status ??
 export const resolveLines = (
   lines: CartLine[],
   products: Product[],
-  isMember = false,
+  tierOrIsMember: import('./types').MembershipStatus | boolean = 'guest',
   pricingDisplay?: PricingDisplaySettings,
 ): ResolvedLine[] =>
   lines
     .map(l => {
       const product = products.find(p => p.id === l.id);
       if (!product || !isPurchasable(product)) return null;
-      const unitPrice = resolveUnitPrice(product, isMember, pricingDisplay);
+      const unitPrice = resolveUnitPrice(product, tierOrIsMember, pricingDisplay);
       return { ...l, product, unitPrice, lineTotal: unitPrice * l.qty };
     })
     .filter((l): l is ResolvedLine => !!l);
@@ -59,7 +59,7 @@ const clampQty = (q: number) => Math.max(1, Math.min(MAX_QTY_PER_ITEM, Math.floo
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const { products, config } = useCatalog();
-  const { user, profile, isMember, syncCart } = useAuth();
+  const { user, profile, memberTier, syncCart } = useAuth();
   const [lines, setLines] = useState<CartLine[]>(() => {
     try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
   });
@@ -111,8 +111,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [uid, lines, syncCart]);
 
   const resolved = useMemo(
-    () => resolveLines(lines, products, Boolean(user) && isMember, config.pricingDisplay),
-    [lines, products, user, isMember, config.pricingDisplay],
+    () => resolveLines(lines, products, user ? memberTier : 'guest', config.pricingDisplay),
+    [lines, products, user, memberTier, config.pricingDisplay],
   );
   const { subtotal, shipping, total } = summarize(resolved, config.shipping);
 

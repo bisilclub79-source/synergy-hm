@@ -15,6 +15,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { Checkout } from './components/Checkout';
 import { OrderLookup } from './components/OrderLookup';
 import { AuthModal } from './components/AuthModal';
+import { TierWelcomeModal } from './components/TierBenefitsGuide';
 import { FirebaseSyncPanel } from './components/FirebaseSyncPanel';
 import { StoreFooter } from './components/StoreFooter';
 import {
@@ -429,6 +430,7 @@ export default function App() {
       <Checkout externalResult={redirectResult} onCloseResult={() => setRedirectResult(null)} />
       <OrderLookup open={profileOpen} onClose={() => setProfileOpen(false)} />
       <AuthModal />
+      <TierWelcomeModal />
       <ProductSearch
         open={searchOpen}
         onOpenChange={setSearchOpen}

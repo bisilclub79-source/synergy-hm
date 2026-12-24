@@ -627,7 +627,7 @@ export function AuthModal() {
               <div className="rounded-2xl bg-gray-50/80 border border-gray-200 p-4 space-y-3">
                 <div className="text-xs font-bold text-gray-900 flex items-center justify-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-brand" />
-                  <span>3초 간편가입 · 간편인증</span>
+                  <span>3초 간편가입 · 가입 즉시 회원(베이직) 혜택 자동 적용</span>
                 </div>
 
                 <QuickAuthIconRows

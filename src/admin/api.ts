@@ -50,6 +50,7 @@ export interface AdminSettings {
     defaultCourier: string;
     couriers: Courier[];
     exchangeInfo: string;
+    sweetTrackerApiKey?: string;
   };
   assistant: ShopConfig['assistant'];
   portone: {

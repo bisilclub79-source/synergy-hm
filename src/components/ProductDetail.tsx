@@ -63,7 +63,7 @@ export function ProductDetail({
 }: ProductDetailProps) {
   const { t, lang } = useI18n();
   const cart = useCart();
-  const { user, isMember } = useAuth();
+  const { user, isMember, memberTier } = useAuth();
   const { getInfo, items, config } = useCatalog();
   const catalogItem = items.find((i) => i.id === product.id);
   const { info, data, status } = useTranslatedInfo(product, getInfo(product.id), lang);
@@ -85,7 +85,7 @@ export function ProductDetail({
   const isPackage = info.legalType === 'package';
   const purchasable = isPurchasable(product);
   const isLoggedIn = Boolean(user);
-  const priceInfo = getVisiblePrices(product, isMember, config.pricingDisplay, isLoggedIn);
+  const priceInfo = getVisiblePrices(product, memberTier, config.pricingDisplay, isLoggedIn);
 
   const componentRows = useMemo(() => {
     if (!info.components) return [];
@@ -97,11 +97,11 @@ export function ProductDetail({
         label: p ? displayName(p, lang) : data.componentNames?.[i] ?? c.name,
         product: p,
         legalType: (cInfo?.legalType ?? 'unverified') as LegalType,
-        unit: p ? resolveUnitPrice(p, isLoggedIn && isMember, config.pricingDisplay) : 0,
+        unit: p ? resolveUnitPrice(p, isLoggedIn ? memberTier : 'guest', config.pricingDisplay) : 0,
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [product.id, products, lang, data, isLoggedIn, isMember, config.pricingDisplay]);
+  }, [product.id, products, lang, data, isLoggedIn, memberTier, config.pricingDisplay]);
 
   const packageSum = componentRows.reduce((acc, r) => acc + r.unit * r.qty, 0);
   const packageHasUnknown = componentRows.some((r) => !r.unit);
@@ -349,7 +349,9 @@ export function ProductDetail({
                 <span className="text-sm font-medium text-slate-600">
                   {t.detail.total}
                   {isMember && priceInfo.memberPrice > 0 && (
-                    <span className="ml-1.5 text-xs text-slate-400">(회원가 적용)</span>
+                    <span className="ml-1.5 text-xs text-slate-400">
+                      ({priceInfo.priceLabel} 적용)
+                    </span>
                   )}
                 </span>
                 <span className="text-2xl font-extrabold text-brand-dark tabular-nums">
@@ -516,7 +518,7 @@ export function ProductDetail({
               <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
                 {crossSell.map((p) => {
                   const ci = getInfo(p.id);
-                  const pi = getVisiblePrices(p, isMember, config.pricingDisplay, isLoggedIn);
+                  const pi = getVisiblePrices(p, memberTier, config.pricingDisplay, isLoggedIn);
                   return (
                     <button
                       type="button"

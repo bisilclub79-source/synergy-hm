@@ -43,7 +43,7 @@ export function ProductSearch({
   const inputRef = useRef<HTMLInputElement>(null);
   const { lang, t } = useI18n();
   const { items, products, infoMap, config } = useCatalog();
-  const { user, isMember } = useAuth();
+  const { user, isMember, memberTier } = useAuth();
   const cart = useCart();
 
   useEffect(() => {
@@ -105,6 +105,7 @@ export function ProductSearch({
         lang,
         concernLabels: t.concerns,
         isMember,
+        memberTier,
         isLoggedIn: Boolean(user),
       });
       // Fallback to direct name substring matches if rule engine found none
@@ -262,7 +263,7 @@ export function ProductSearch({
                                 {(() => {
                                   if (p.status === 'soldout') return t.card.soldOut;
                                   if (p.price <= 0) return t.card.priceUnknown;
-                                  const pi = getVisiblePrices(p, isMember, config.pricingDisplay, Boolean(user));
+                                  const pi = getVisiblePrices(p, memberTier, config.pricingDisplay, Boolean(user));
                                   if (pi.showRetail && pi.showMember) {
                                     return isMember
                                       ? `${pi.priceLabel} ${formatKRW(pi.memberPrice)} (${formatKRW(pi.retailPrice)})`
@@ -336,7 +337,7 @@ export function ProductSearch({
                           {(() => {
                             if (p.status === 'soldout') return t.card.soldOut;
                             if (p.price <= 0) return t.card.priceUnknown;
-                            const pi = getVisiblePrices(p, isMember, config.pricingDisplay, Boolean(user));
+                            const pi = getVisiblePrices(p, memberTier, config.pricingDisplay, Boolean(user));
                             if (pi.showRetail && pi.showMember) {
                               return isMember
                                 ? `${pi.priceLabel} ${formatKRW(pi.memberPrice)}`

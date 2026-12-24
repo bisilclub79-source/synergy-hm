@@ -8,6 +8,7 @@ import ES from 'country-flag-icons/react/3x2/ES';
 import { useI18n, LANGS, Lang } from '../i18n';
 import { useCart } from '../cart';
 import { useAuth } from '../lib/auth';
+import { navigateApp } from '../lib/navigation';
 
 type FlagComponent = ComponentType<HTMLAttributes<HTMLElement> & { title?: string }>;
 
@@ -187,6 +188,10 @@ export function Header({
           {isAdmin && (
             <a
               href="/admin"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateApp('/admin');
+              }}
               className="hidden md:flex items-center gap-1.5 h-10 px-3.5 rounded-full border border-brand/30 bg-brand-soft/60 text-sm font-semibold text-brand-dark hover:bg-brand-soft transition-colors whitespace-nowrap"
             >
               <ShieldCheck className="w-4 h-4 text-brand" />

@@ -102,7 +102,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'memberId', 'authProvider', 'email', 'displayName',
           'photoURL', 'phone', 'membershipStatus', 'membershipNote', 'membershipUpdatedAt',
-          'pricingOverride', 'shippingAddress', 'cart', 'createdAt', 'updatedAt'
+          'pricingOverride', 'tierPopupSeen', 'shippingAddress', 'cart', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && (!('memberId' in data) || data.memberId == '' || isValidMemberId(data.memberId))
@@ -111,10 +111,14 @@ service cloud.firestore {
         && data.displayName is string && data.displayName.size() <= 120
         && isOptionalString(data, 'photoURL', 1000)
         && isOptionalString(data, 'phone', 30)
-        && (!('membershipStatus' in data) || (data.membershipStatus is string && data.membershipStatus in ['member', 'guest']))
+        && (!('membershipStatus' in data) || (
+          data.membershipStatus is string &&
+          data.membershipStatus in ['guest', 'basic', 'welcome', 'premium', 'vip', 'member']
+        ))
         && isOptionalString(data, 'membershipNote', 500)
         && isOptionalString(data, 'membershipUpdatedAt', 60)
         && (!('pricingOverride' in data) || isValidPricingOverride(data.pricingOverride))
+        && (!('tierPopupSeen' in data) || data.tierPopupSeen is bool)
         && (!('shippingAddress' in data) || isValidShippingAddress(data.shippingAddress))
         && isOptionalMapList(data, 'cart', 50)
         && data.createdAt is timestamp
@@ -151,6 +155,23 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidProductTierRule(rule) {
+      return rule is map
+        && rule.keys().hasOnly(['mode', 'discountRate', 'price'])
+        && ('mode' in rule) && rule.mode is string && rule.mode in ['common', 'rate', 'price']
+        && (!('discountRate' in rule) || (rule.discountRate is number && rule.discountRate >= 0 && rule.discountRate <= 99))
+        && (!('price' in rule) || (rule.price is number && rule.price >= 0 && rule.price <= 100000000));
+    }
+
+    function isValidProductTierPricing(tp) {
+      return tp is map
+        && tp.keys().hasOnly(['basic', 'welcome', 'premium', 'vip'])
+        && (!('basic' in tp) || isValidProductTierRule(tp.basic))
+        && (!('welcome' in tp) || isValidProductTierRule(tp.welcome))
+        && (!('premium' in tp) || isValidProductTierRule(tp.premium))
+        && (!('vip' in tp) || isValidProductTierRule(tp.vip));
+    }
+
     function isValidProduct(data) {
       return data.keys().hasAll([
           'id', 'name', 'price', 'category', 'legalType', 'status',
@@ -160,6 +181,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'name', 'englishName', 'price', 'memberPrice',
           'exposedMemberPriceType', 'exposedMemberPrice', 'exposedMemberDiscountRate',
+          'tierPricing',
           'category', 'legalType',
           'status', 'sortOrder', 'imageUrl', 'imageStoragePath', 'gallery',
           'badge', 'spec', 'headline', 'targets', 'ingredients', 'claims',
@@ -174,6 +196,7 @@ service cloud.firestore {
         && (!('exposedMemberPriceType' in data) || (data.exposedMemberPriceType is string && data.exposedMemberPriceType in ['common', 'rate', 'price']))
         && (!('exposedMemberPrice' in data) || (data.exposedMemberPrice is number && data.exposedMemberPrice >= 0 && data.exposedMemberPrice <= 100000000))
         && (!('exposedMemberDiscountRate' in data) || (data.exposedMemberDiscountRate is number && data.exposedMemberDiscountRate >= 0 && data.exposedMemberDiscountRate <= 99))
+        && (!('tierPricing' in data) || isValidProductTierPricing(data.tierPricing))
         && data.category is string && data.category in [
           'Core Nutrition', 'Fitness', 'Skincare & Beauty', 'Weight Management',
           'Microbiome', 'L\'amara', 'Package', 'Accessories'
@@ -229,11 +252,31 @@ service cloud.firestore {
         && isOptionalString(p, 'identityChannelKey', 120);
     }
 
+    function isValidGlobalTierRule(rule) {
+      return rule is map
+        && rule.keys().hasAll(['mode', 'discountRate', 'discountAmount'])
+        && rule.keys().hasOnly(['mode', 'discountRate', 'discountAmount'])
+        && rule.mode is string && rule.mode in ['rate', 'price', 'eagles']
+        && rule.discountRate is number && rule.discountRate >= 0 && rule.discountRate <= 99
+        && rule.discountAmount is number && rule.discountAmount >= 0 && rule.discountAmount <= 100000000;
+    }
+
+    function isValidTierRules(tr) {
+      return tr is map
+        && tr.keys().hasAll(['basic', 'welcome', 'premium', 'vip'])
+        && tr.keys().hasOnly(['basic', 'welcome', 'premium', 'vip'])
+        && isValidGlobalTierRule(tr.basic)
+        && isValidGlobalTierRule(tr.welcome)
+        && isValidGlobalTierRule(tr.premium)
+        && isValidGlobalTierRule(tr.vip);
+    }
+
     function isValidPricingDisplay(pd) {
       return pd is map
-        && pd.keys().hasOnly(['guestView', 'memberView', 'memberPricingType', 'memberDiscountRate'])
+        && pd.keys().hasOnly(['guestView', 'memberView', 'tierRules', 'memberPricingType', 'memberDiscountRate'])
         && (!('guestView' in pd) || (pd.guestView is string && pd.guestView in ['retail_only', 'both']))
         && (!('memberView' in pd) || (pd.memberView is string && pd.memberView in ['member_only', 'both']))
+        && (!('tierRules' in pd) || isValidTierRules(pd.tierRules))
         && (!('memberPricingType' in pd) || (pd.memberPricingType is string && pd.memberPricingType in ['discount_rate', 'eagles']))
         && (!('memberDiscountRate' in pd) || (pd.memberDiscountRate is number && pd.memberDiscountRate >= 0 && pd.memberDiscountRate <= 99));
     }
@@ -339,7 +382,7 @@ service cloud.firestore {
 
     // ── Collection Rules ──
 
-    // 1. User Profiles (PII Strictly Isolated; membershipStatus Admin-Controlled)
+    // 1. User Profiles (PII Strictly Isolated; membershipStatus Auto-Basic on Signup & Admin-Controlled Thereafter)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -353,7 +396,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            (!('membershipStatus' in incoming()) || incoming().membershipStatus == 'guest')
+            (!('membershipStatus' in incoming()) || incoming().membershipStatus in ['basic', 'guest'])
             && !('membershipNote' in incoming())
             && !('membershipUpdatedAt' in incoming())
             && !('pricingOverride' in incoming())
@@ -372,7 +415,7 @@ service cloud.firestore {
             && (!('memberId' in existing()) || existing().memberId == '' || incoming().memberId == existing().memberId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'memberId', 'authProvider', 'email', 'displayName',
-              'photoURL', 'phone', 'shippingAddress', 'cart', 'updatedAt'
+              'photoURL', 'phone', 'tierPopupSeen', 'shippingAddress', 'cart', 'updatedAt'
             ])
           )
         );
@@ -415,6 +458,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'englishName', 'price', 'memberPrice',
           'exposedMemberPriceType', 'exposedMemberPrice', 'exposedMemberDiscountRate',
+          'tierPricing',
           'category', 'legalType', 'status',
           'sortOrder', 'imageUrl', 'imageStoragePath', 'gallery', 'badge',
           'spec', 'headline', 'targets', 'ingredients', 'claims', 'features',
@@ -459,7 +503,20 @@ service cloud.firestore {
       allow delete: if isValidId(settingId) && isAdmin();
     }
 
-    // 6. Customer Orders (Owner & Admin Only, Query Enforced, Terminal State Locked)
+    function hasOrderTracking(data) {
+      return ('shipment' in data)
+        && (data.shipment is map)
+        && ('trackingNo' in data.shipment)
+        && (data.shipment.trackingNo is string)
+        && data.shipment.trackingNo.size() > 0;
+    }
+
+    function isCustomerPreShipmentEditable(data) {
+      return data.status in ['READY', 'VIRTUAL_ACCOUNT_ISSUED', 'PAID', 'PREPARING']
+        && !hasOrderTracking(data);
+    }
+
+    // 6. Customer Orders (Owner & Admin Only, Query Enforced, Tracking-Locked Customer Self-Service)
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
@@ -468,7 +525,7 @@ service cloud.firestore {
         && isValidOrder(incoming())
         && incoming().orderId == orderId
         && incoming().userId == request.auth.uid
-        && incoming().status in ['READY', 'PAID', 'VIRTUAL_ACCOUNT_ISSUED']
+        && incoming().status in ['READY', 'PREPARING', 'PAID', 'VIRTUAL_ACCOUNT_ISSUED']
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isAuthenticatedMember()
@@ -481,12 +538,43 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            // Customer action: finalize payment from READY state (terminal states locked)
+            // Customer Action 1: finalize payment from READY state directly into PREPARING (or virtual account / failure)
             existing().userId == request.auth.uid
             && existing().status == 'READY'
-            && incoming().status in ['PAID', 'VIRTUAL_ACCOUNT_ISSUED', 'FAILED', 'CANCELLED']
+            && incoming().status in ['PREPARING', 'PAID', 'VIRTUAL_ACCOUNT_ISSUED', 'FAILED', 'CANCELLED']
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'pgTxId', 'paidAt', 'history', 'cancel', 'updatedAt'
+            ])
+          ) ||
+          (
+            // Customer Action 2: change shipping address BEFORE admin enters tracking number
+            existing().userId == request.auth.uid
+            && isCustomerPreShipmentEditable(existing())
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'shippingAddress', 'history', 'updatedAt'
+            ])
+          ) ||
+          (
+            // Customer Action 3: cancel / request refund BEFORE admin enters tracking number
+            existing().userId == request.auth.uid
+            && isCustomerPreShipmentEditable(existing())
+            && incoming().status == 'CANCELLED'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'cancel', 'history', 'updatedAt'
+            ])
+          ) ||
+          (
+            // Customer Action 4: advance order from SHIPPED to DELIVERED upon courier delivery verification
+            existing().userId == request.auth.uid
+            && existing().status == 'SHIPPED'
+            && hasOrderTracking(existing())
+            && incoming().status == 'DELIVERED'
+            && hasOrderTracking(incoming())
+            && incoming().shipment.courier == existing().shipment.courier
+            && incoming().shipment.trackingNo == existing().shipment.trackingNo
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'shipment', 'history', 'updatedAt'
             ])
           )
         );

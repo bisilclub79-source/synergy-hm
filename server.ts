@@ -8,6 +8,7 @@ import { GoogleGenAI } from "@google/genai";
 import { registerPaymentRoutes } from "./server/payments";
 import { registerAdminRoutes } from "./server/admin";
 import { registerQuickAuthRoutes } from "./server/quickAuth";
+import { registerTrackingRoutes } from "./server/tracking";
 import { catalogStore } from "./server/catalogStore";
 import { publicShopConfig, getGeminiKey } from "./server/settings";
 
@@ -101,6 +102,7 @@ async function startServer() {
   });
 
   registerPaymentRoutes(app);
+  registerTrackingRoutes(app);
   registerQuickAuthRoutes(app);
   registerAdminRoutes(app);
   registerSeoRoutes(app);

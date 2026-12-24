@@ -10,6 +10,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
+import { navigateApp } from '../lib/navigation';
 import { BOOTSTRAPPED_ADMIN_EMAIL, FIREBASE_CONFIG_SUMMARY } from '../lib/firebase';
 import { STORAGE_RULES_SNIPPET } from '../lib/firebaseStorage';
 import {
@@ -205,6 +206,10 @@ export function FirebaseSyncPanel({ onCompleted, compact = false }: Props) {
           </button>
           <a
             href="/admin"
+            onClick={(e) => {
+              e.preventDefault();
+              navigateApp('/admin');
+            }}
             className="inline-flex items-center justify-center h-11 px-4 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50"
           >
             관리자 콘솔 열기

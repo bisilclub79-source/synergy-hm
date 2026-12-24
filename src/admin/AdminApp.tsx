@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, LogIn, LogOut, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, LogIn, LogOut, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../lib/auth';
+import { navigateApp } from '../lib/navigation';
 import { DashboardPage, type AdminTab } from './DashboardPage';
 import { ProductsPage } from './ProductsPage';
 import { OrdersPage } from './OrdersPage';
@@ -65,9 +66,13 @@ export function AdminApp() {
           </button>
 
           <div className="text-center">
-            <a href="/" className="text-xs text-gray-400 hover:text-gray-700">
-              ← 쇼핑몰로 돌아가기
-            </a>
+            <button
+              type="button"
+              onClick={() => navigateApp('/')}
+              className="text-xs text-gray-400 hover:text-gray-700 cursor-pointer"
+            >
+              ← 관리자 나가기 (쇼핑몰로 돌아가기)
+            </button>
           </div>
         </div>
       </div>
@@ -97,12 +102,13 @@ export function AdminApp() {
             >
               다른 Google 계정으로 로그인
             </button>
-            <a
-              href="/"
-              className="h-10 px-5 rounded-xl border border-gray-200 text-gray-700 text-xs font-semibold flex items-center justify-center hover:bg-gray-50"
+            <button
+              type="button"
+              onClick={() => navigateApp('/')}
+              className="h-10 px-5 rounded-xl border border-gray-200 text-gray-700 text-xs font-semibold flex items-center justify-center hover:bg-gray-50 cursor-pointer"
             >
-              쇼핑몰로 돌아가기
-            </a>
+              관리자 나가기
+            </button>
           </div>
         </div>
       </div>
@@ -110,18 +116,33 @@ export function AdminApp() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 text-gray-900 flex flex-col md:flex-row">
-      <aside className="w-full md:w-64 bg-white border-b md:border-b-0 md:border-r border-gray-200 shrink-0 flex flex-col">
-        <div className="px-6 h-16 border-b border-gray-100 flex items-center justify-between">
+    <div className="h-screen overflow-hidden bg-gray-50 text-gray-900 flex flex-col md:flex-row">
+      <aside className="w-full md:w-64 md:h-full bg-white border-b md:border-b-0 md:border-r border-gray-200 shrink-0 flex flex-col">
+        <div className="px-6 h-14 md:h-16 border-b border-gray-100 flex items-center justify-between shrink-0">
           <div className="text-base font-extrabold tracking-[0.16em] text-gray-900">
             SYNERGY<span className="text-brand font-light">ADMIN</span>
           </div>
-          <a href="/" target="_blank" rel="noreferrer" className="md:hidden text-xs font-semibold text-brand flex items-center gap-1">
-            쇼핑몰 <ExternalLink className="w-3 h-3" />
-          </a>
+          <div className="md:hidden flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigateApp('/')}
+              className="h-8 px-2.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>관리자 나가기</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => signOut()}
+              className="h-8 px-2 rounded-lg text-xs font-medium text-gray-500 hover:text-red-600 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>로그아웃</span>
+            </button>
+          </div>
         </div>
 
-        <nav className="p-3 flex md:flex-col gap-1 overflow-x-auto md:flex-1">
+        <nav className="p-2.5 md:p-3 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto md:flex-1">
           {NAV.map(n => (
             <button
               key={n.id}
@@ -135,7 +156,7 @@ export function AdminApp() {
           ))}
         </nav>
 
-        <div className="hidden md:flex flex-col gap-2.5 p-4 border-t border-gray-100">
+        <div className="hidden md:flex flex-col gap-2.5 p-4 border-t border-gray-100 shrink-0 bg-white">
           <div className="px-3 py-2.5 rounded-xl bg-gray-50 border border-gray-100 flex items-center gap-2.5">
             {user.photoURL ? (
               <img src={user.photoURL} alt="" className="w-8 h-8 rounded-full shrink-0" referrerPolicy="no-referrer" />
@@ -150,14 +171,14 @@ export function AdminApp() {
             </div>
           </div>
 
-          <a
-            href="/"
-            target="_blank"
-            rel="noreferrer"
-            className="h-9 rounded-lg border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 flex items-center justify-center gap-1.5"
+          <button
+            type="button"
+            onClick={() => navigateApp('/')}
+            className="h-9 rounded-lg border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
           >
-            쇼핑몰 열기 <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>관리자 나가기</span>
+          </button>
           <button
             onClick={() => signOut()}
             className="h-9 rounded-lg text-xs font-medium text-gray-500 hover:text-red-600 hover:bg-red-50/60 flex items-center justify-center gap-1.5"
@@ -168,20 +189,22 @@ export function AdminApp() {
         </div>
       </aside>
 
-      <main className="flex-1 min-w-0 p-5 sm:p-8 max-w-7xl w-full mx-auto">
-        {tab === 'dashboard' && <DashboardPage onNav={setTab} />}
-        {tab === 'products' && <ProductsPage />}
-        {tab === 'orders' && <OrdersPage />}
-        {tab === 'customers' && (
-          <CustomersPage
-            onOpenPricingSettings={() => {
-              setSettingsTab('pricing');
-              setTab('settings');
-            }}
-          />
-        )}
-        {tab === 'shipping' && <ShippingPage />}
-        {tab === 'settings' && <SettingsPage initialTab={settingsTab} key={settingsTab} />}
+      <main className="flex-1 min-h-0 min-w-0 overflow-y-auto">
+        <div className="p-5 sm:p-8 max-w-[1600px] w-full mx-auto">
+          {tab === 'dashboard' && <DashboardPage onNav={setTab} />}
+          {tab === 'products' && <ProductsPage />}
+          {tab === 'orders' && <OrdersPage onNav={setTab} />}
+          {tab === 'customers' && (
+            <CustomersPage
+              onOpenPricingSettings={() => {
+                setSettingsTab('pricing');
+                setTab('settings');
+              }}
+            />
+          )}
+          {tab === 'shipping' && <ShippingPage />}
+          {tab === 'settings' && <SettingsPage initialTab={settingsTab} key={settingsTab} />}
+        </div>
       </main>
     </div>
   );

@@ -4,7 +4,8 @@ import { won } from './api';
 import {
   CATEGORIES, LEGAL_TYPES,
   type CatalogItem, type Category, type ConcernTag, type ExposedMemberPriceType,
-  type LegalType, type PricingDisplaySettings, type ProductStatus,
+  type LegalType, type MemberTier, type PricingDisplaySettings, type ProductStatus,
+  type ProductTierPriceRule,
 } from '../types';
 import { CONCERN_LABEL, CONCERN_ORDER, LEGAL_COLOR, LEGAL_LABEL, requiresV8DetailPosters } from '../catalog';
 import {
@@ -24,8 +25,16 @@ import {
   calculateDiscountedPrice,
   clampDiscountRate,
   DEFAULT_PRICING_DISPLAY,
+  DEFAULT_TIER_DISCOUNT_RATES,
+  formatTierRuleBenefit,
   getCommonMemberPolicy,
+  getTierRules,
+  MEMBER_TIERS,
+  MEMBERSHIP_STAGE_LABEL,
+  MEMBERSHIP_STAGE_SHORT_LABEL,
+  resolveAllTierPrices,
   resolveExposedMemberPrice,
+  sanitizeProductTierPricing,
 } from '../lib/pricing';
 import { OFFICIAL_MEMBER_PRICES } from '../data';
 import {
@@ -42,6 +51,7 @@ import {
 } from '../lib/detailPosterGenerator';
 import { FirebaseSyncPanel } from '../components/FirebaseSyncPanel';
 import { NumericInput, OptionalNumericInput } from '../components/NumericInput';
+import { StickyScrollTable } from './StickyScrollTable';
 
 const CAT_LABEL: Record<Category, string> = {
   'Core Nutrition': '코어 뉴트리션',
@@ -125,6 +135,7 @@ export function ProductsPage() {
         exposedMemberPriceType: ExposedMemberPriceType;
         exposedMemberPrice: number;
         exposedMemberDiscountRate: number;
+        tierPricing?: CatalogItem['tierPricing'];
       }
     >
   >({});
@@ -148,6 +159,7 @@ export function ProductsPage() {
             exposedMemberPriceType: ExposedMemberPriceType;
             exposedMemberPrice: number;
             exposedMemberDiscountRate: number;
+            tierPricing?: CatalogItem['tierPricing'];
           }
         > = {};
         list.forEach((it) => {
@@ -157,6 +169,7 @@ export function ProductsPage() {
             exposedMemberPriceType: it.exposedMemberPriceType ?? 'common',
             exposedMemberPrice: it.exposedMemberPrice || 0,
             exposedMemberDiscountRate: clampDiscountRate(it.exposedMemberDiscountRate ?? 0),
+            tierPricing: it.tierPricing ? structuredClone(it.tierPricing) : undefined,
           };
         });
         setPriceDrafts(drafts);
@@ -179,6 +192,7 @@ export function ProductsPage() {
     [items],
   );
   const underSevenCount = items.length - detailPosterCount;
+  const globalTierRules = useMemo(() => getTierRules(pricingDisplay), [pricingDisplay]);
 
   const changedPrices = useMemo(() => {
     return items
@@ -186,12 +200,15 @@ export function ProductsPage() {
         const d = priceDrafts[it.id];
         if (!d) return false;
         const origType = it.exposedMemberPriceType ?? 'common';
+        const origTiersJson = JSON.stringify(sanitizeProductTierPricing(it.tierPricing) ?? null);
+        const draftTiersJson = JSON.stringify(sanitizeProductTierPricing(d.tierPricing) ?? null);
         return (
           (d.price || 0) !== (it.price || 0) ||
           (d.memberPrice || 0) !== (it.memberPrice || 0) ||
           d.exposedMemberPriceType !== origType ||
           (d.exposedMemberPrice || 0) !== (it.exposedMemberPrice || 0) ||
-          clampDiscountRate(d.exposedMemberDiscountRate) !== clampDiscountRate(it.exposedMemberDiscountRate ?? 0)
+          clampDiscountRate(d.exposedMemberDiscountRate) !== clampDiscountRate(it.exposedMemberDiscountRate ?? 0) ||
+          origTiersJson !== draftTiersJson
         );
       })
       .map((it) => {
@@ -203,6 +220,7 @@ export function ProductsPage() {
           exposedMemberPriceType: d.exposedMemberPriceType,
           exposedMemberPrice: d.exposedMemberPrice || 0,
           exposedMemberDiscountRate: clampDiscountRate(d.exposedMemberDiscountRate),
+          tierPricing: sanitizeProductTierPricing(d.tierPricing),
         };
       });
   }, [items, priceDrafts]);
@@ -214,7 +232,7 @@ export function ProductsPage() {
     setNotice('');
     try {
       const updatedCount = await updateProductPricesBatchAdmin(changedPrices);
-      setNotice(`${updatedCount}개 제품의 일반가 · 이글스 가격 · 노출회원가가 Firestore에 일괄 저장되었습니다.`);
+      setNotice(`${updatedCount}개 제품의 일반가 · 이글스 가격 · 등급별(베이직·웰컴·프리미엄·VIP) 회원가가 Firestore에 일괄 저장되었습니다.`);
       setQuickPriceMode(false);
       load();
     } catch (e: any) {
@@ -518,7 +536,7 @@ export function ProductsPage() {
                 : 'bg-brand-soft/60 text-brand-dark border-brand/30 hover:bg-brand-soft'
             }`}
           >
-            {quickPriceMode ? '가격 빠른 편집 종료' : '가격 빠른 편집 (일반가·이글스·노출회원가)'}
+            {quickPriceMode ? '가격 빠른 편집 종료' : '가격 빠른 편집 (일반가·이글스·베이직~VIP)'}
           </button>
           {quickPriceMode && changedPrices.length > 0 && (
             <button
@@ -547,20 +565,63 @@ export function ProductsPage() {
             <FirebaseSyncPanel compact onCompleted={load} />
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 text-xs text-gray-500">
+          <StickyScrollTable
+            maxHeightClass="max-h-[calc(100vh-300px)] min-h-[340px]"
+            footerHint={<span>총 {filtered.length}개 제품 표시</span>}
+            footerActions={
+              <>
+                <button
+                  type="button"
+                  onClick={() => setQuickPriceMode((v) => !v)}
+                  className={`h-8 px-3 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                    quickPriceMode
+                      ? 'bg-gray-900 text-white border-gray-900'
+                      : 'bg-brand-soft/60 text-brand-dark border-brand/30 hover:bg-brand-soft'
+                  }`}
+                >
+                  {quickPriceMode ? '가격 빠른 편집 종료' : '가격 빠른 편집'}
+                </button>
+                {quickPriceMode && changedPrices.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={syncing}
+                    onClick={handleSaveQuickPrices}
+                    className="h-8 px-3.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    변경된 가격 {changedPrices.length}건 저장
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEditing({ item: emptyItem(items.length + 1), isNew: true })}
+                  className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-brand text-white text-xs font-bold hover:bg-brand-dark cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  새 제품 등록
+                </button>
+              </>
+            }
+          >
+            <table className="min-w-[1380px] w-full text-sm">
+              <thead className="sticky top-0 z-10 bg-gray-50 text-xs text-gray-500 shadow-[0_1px_0_0_rgba(229,231,235,1)]">
                 <tr>
-                  <th className="hidden xl:table-cell text-left px-4 py-3 font-semibold w-14">순서</th>
-                  <th className="text-left px-3 py-3 font-semibold">제품</th>
-                  <th className="text-left px-3 py-3 font-semibold">카테고리</th>
-                  <th className="text-left px-3 py-3 font-semibold">법적 분류</th>
-                  <th className="text-center px-3 py-3 font-semibold">이미지 저장소</th>
-                  <th className="text-right px-3 py-3 font-semibold">일반가</th>
-                  <th className="text-right px-3 py-3 font-semibold">이글스 가격</th>
-                  <th className="text-right px-3 py-3 font-semibold">노출회원가</th>
-                  <th className="text-center px-3 py-3 font-semibold">상태</th>
-                  <th className="text-right px-4 py-3 font-semibold">관리</th>
+                  <th className="hidden xl:table-cell text-left px-4 py-3 font-semibold w-14 bg-gray-50">순서</th>
+                  <th className="text-left px-3 py-3 font-semibold bg-gray-50">제품</th>
+                  <th className="text-left px-3 py-3 font-semibold bg-gray-50">카테고리</th>
+                  <th className="text-left px-3 py-3 font-semibold bg-gray-50">법적 분류</th>
+                  <th className="text-center px-3 py-3 font-semibold bg-gray-50">이미지 저장소</th>
+                  <th className="text-right px-3 py-3 font-semibold whitespace-nowrap bg-gray-50">일반가</th>
+                  <th className="text-right px-3 py-3 font-semibold whitespace-nowrap bg-gray-50">이글스 가격</th>
+                  {MEMBER_TIERS.map((tier) => (
+                    <th key={tier} className="text-right px-3 py-3 font-semibold whitespace-nowrap bg-gray-50">
+                      <div className="text-gray-700 font-bold">{MEMBERSHIP_STAGE_SHORT_LABEL[tier]}</div>
+                      <div className="text-[10px] font-normal text-gray-400 tabular-nums">
+                        {formatTierRuleBenefit(globalTierRules[tier])}
+                      </div>
+                    </th>
+                  ))}
+                  <th className="text-center px-3 py-3 font-semibold whitespace-nowrap bg-gray-50">상태</th>
+                  <th className="text-right px-4 py-3 font-semibold whitespace-nowrap bg-gray-50">관리</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -572,8 +633,9 @@ export function ProductsPage() {
                     exposedMemberPriceType: item.exposedMemberPriceType ?? 'common',
                     exposedMemberPrice: item.exposedMemberPrice || 0,
                     exposedMemberDiscountRate: clampDiscountRate(item.exposedMemberDiscountRate ?? 0),
+                    tierPricing: item.tierPricing,
                   };
-                  const resolvedExposed = resolveExposedMemberPrice(
+                  const allTiers = resolveAllTierPrices(
                     quickPriceMode ? draft : item,
                     pricingDisplay,
                   );
@@ -666,130 +728,162 @@ export function ProductsPage() {
                           <span className="text-gray-400 font-normal text-xs">미설정</span>
                         )}
                       </td>
-                      <td className="px-3 py-3 text-right whitespace-nowrap tabular-nums">
-                        {quickPriceMode ? (
-                          <div className="inline-flex flex-col items-end gap-1.5 min-w-[165px]">
-                            <div className="inline-flex rounded-md border border-gray-200 bg-gray-100 p-0.5 text-[10.5px] font-bold">
-                              {([
-                                ['common', '공통'],
-                                ['rate', '% 할인'],
-                                ['price', '할인가격'],
-                              ] as const).map(([mode, label]) => {
-                                const active = draft.exposedMemberPriceType === mode;
-                                return (
-                                  <button
-                                    key={mode}
-                                    type="button"
-                                    onClick={() => {
-                                      const curResolved = resolveExposedMemberPrice(draft, pricingDisplay);
-                                      setPriceDrafts((prev) => ({
-                                        ...prev,
-                                        [item.id]: {
-                                          ...draft,
-                                          exposedMemberPriceType: mode,
-                                          exposedMemberDiscountRate:
-                                            mode === 'rate' && draft.exposedMemberDiscountRate === 0
-                                              ? curResolved.discountRate || 10
-                                              : draft.exposedMemberDiscountRate,
-                                          exposedMemberPrice:
-                                            mode === 'price' && draft.exposedMemberPrice === 0
-                                              ? curResolved.price || draft.memberPrice || draft.price
-                                              : draft.exposedMemberPrice,
-                                        },
-                                      }));
-                                    }}
-                                    className={`px-1.5 py-0.5 rounded transition-colors ${
-                                      active
-                                        ? 'bg-emerald-600 text-white shadow-2xs'
-                                        : 'text-gray-600 hover:text-gray-900'
-                                    }`}
-                                  >
-                                    {label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                            {draft.exposedMemberPriceType === 'rate' ? (
-                              <div className="flex items-center gap-1.5">
-                                <div className="inline-flex items-center gap-1 bg-white border border-emerald-400 rounded px-1.5 h-7 focus-within:border-emerald-600">
-                                  <NumericInput
-                                    value={draft.exposedMemberDiscountRate}
-                                    min={0}
-                                    max={99}
-                                    onChange={(val) =>
-                                      setPriceDrafts((prev) => ({
-                                        ...prev,
-                                        [item.id]: {
-                                          ...draft,
-                                          exposedMemberPriceType: 'rate',
-                                          exposedMemberDiscountRate: val,
-                                        },
-                                      }))
-                                    }
-                                    placeholder="0"
-                                    className="w-10 text-right text-xs font-extrabold text-emerald-700 outline-none"
-                                  />
-                                  <span className="text-[10.5px] font-bold text-gray-500">%</span>
+                      {MEMBER_TIERS.map((tier) => {
+                        const tierResolved = allTiers[tier];
+                        const tierOverride = draft.tierPricing?.[tier];
+                        const tierMode: ExposedMemberPriceType =
+                          tierOverride?.mode === 'rate' || tierOverride?.mode === 'price'
+                            ? tierOverride.mode
+                            : 'common';
+                        const tierRateVal = clampDiscountRate(
+                          tierOverride?.discountRate ?? DEFAULT_TIER_DISCOUNT_RATES[tier],
+                        );
+                        const tierPriceVal = tierOverride?.price ?? 0;
+
+                        return (
+                          <td key={tier} className="px-2.5 py-3 text-right whitespace-nowrap tabular-nums">
+                            {quickPriceMode ? (
+                              <div className="inline-flex flex-col items-end gap-1 min-w-[132px]">
+                                <div className="inline-flex rounded-md border border-gray-200 bg-gray-100 p-0.5 text-[10px] font-bold">
+                                  {([
+                                    ['common', '공통'],
+                                    ['rate', '%'],
+                                    ['price', '가격'],
+                                  ] as const).map(([mode, label]) => {
+                                    const active = tierMode === mode;
+                                    return (
+                                      <button
+                                        key={mode}
+                                        type="button"
+                                        onClick={() => {
+                                          const nextRule: ProductTierPriceRule = {
+                                            mode,
+                                            discountRate:
+                                              mode === 'rate' && !tierOverride?.discountRate
+                                                ? tierResolved.discountRate || DEFAULT_TIER_DISCOUNT_RATES[tier]
+                                                : tierRateVal,
+                                            price:
+                                              mode === 'price' && !tierPriceVal
+                                                ? tierResolved.price || draft.memberPrice || draft.price
+                                                : tierPriceVal,
+                                          };
+                                          setPriceDrafts((prev) => ({
+                                            ...prev,
+                                            [item.id]: {
+                                              ...draft,
+                                              tierPricing: {
+                                                ...(draft.tierPricing ?? {}),
+                                                [tier]: nextRule,
+                                              },
+                                            },
+                                          }));
+                                        }}
+                                        className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                                          active
+                                            ? 'bg-emerald-600 text-white'
+                                            : 'text-gray-600 hover:text-gray-900'
+                                        }`}
+                                      >
+                                        {label}
+                                      </button>
+                                    );
+                                  })}
                                 </div>
-                                <span className="text-[11px] font-bold text-emerald-700">
-                                  {resolvedExposed.price > 0 ? won(resolvedExposed.price) : '-'}
-                                </span>
-                              </div>
-                            ) : draft.exposedMemberPriceType === 'price' ? (
-                              <div className="flex items-center gap-1.5">
-                                <NumericInput
-                                  value={draft.exposedMemberPrice}
-                                  onChange={(val) =>
-                                    setPriceDrafts((prev) => ({
-                                      ...prev,
-                                      [item.id]: {
-                                        ...draft,
-                                        exposedMemberPriceType: 'price',
-                                        exposedMemberPrice: val,
-                                      },
-                                    }))
-                                  }
-                                  placeholder="0"
-                                  className="w-24 h-7 px-2 text-right rounded border border-emerald-400 text-xs font-extrabold text-emerald-700 bg-white outline-none focus:border-emerald-600"
-                                />
-                                {resolvedExposed.discountRate > 0 && (
-                                  <span className="text-[10.5px] font-bold text-emerald-600">
-                                    {resolvedExposed.discountRate}%↓
-                                  </span>
+                                {tierMode === 'rate' ? (
+                                  <div className="flex items-center gap-1">
+                                    <div className="inline-flex items-center gap-0.5 bg-white border border-emerald-400 rounded px-1.5 h-7 focus-within:border-emerald-600">
+                                      <NumericInput
+                                        value={tierRateVal}
+                                        min={0}
+                                        max={99}
+                                        onChange={(val) =>
+                                          setPriceDrafts((prev) => ({
+                                            ...prev,
+                                            [item.id]: {
+                                              ...draft,
+                                              tierPricing: {
+                                                ...(draft.tierPricing ?? {}),
+                                                [tier]: {
+                                                  mode: 'rate',
+                                                  discountRate: val,
+                                                  price: tierPriceVal,
+                                                },
+                                              },
+                                            },
+                                          }))
+                                        }
+                                        placeholder="0"
+                                        className="w-9 text-right text-xs font-extrabold text-emerald-700 outline-none"
+                                      />
+                                      <span className="text-[10px] font-bold text-gray-500">%</span>
+                                    </div>
+                                    <span className="text-[10.5px] font-bold text-emerald-700">
+                                      {tierResolved.price > 0 ? won(tierResolved.price) : '-'}
+                                    </span>
+                                  </div>
+                                ) : tierMode === 'price' ? (
+                                  <div className="flex items-center gap-1">
+                                    <NumericInput
+                                      value={tierPriceVal}
+                                      onChange={(val) =>
+                                        setPriceDrafts((prev) => ({
+                                          ...prev,
+                                          [item.id]: {
+                                            ...draft,
+                                            tierPricing: {
+                                              ...(draft.tierPricing ?? {}),
+                                              [tier]: {
+                                                mode: 'price',
+                                                discountRate: tierRateVal,
+                                                price: val,
+                                              },
+                                            },
+                                          },
+                                        }))
+                                      }
+                                      placeholder="0"
+                                      className="w-22 h-7 px-1.5 text-right rounded border border-emerald-400 text-xs font-extrabold text-emerald-700 bg-white outline-none focus:border-emerald-600"
+                                    />
+                                    {tierResolved.discountRate > 0 && (
+                                      <span className="text-[10px] font-bold text-emerald-600">
+                                        {tierResolved.discountRate}%↓
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="text-[10.5px] font-semibold text-gray-500">
+                                    {tierResolved.price > 0
+                                      ? `${won(tierResolved.price)} (${tierResolved.discountRate}%↓)`
+                                      : '미설정'}
+                                  </div>
                                 )}
                               </div>
                             ) : (
-                              <div className="text-[11px] font-semibold text-gray-500">
-                                {resolvedExposed.price > 0
-                                  ? `${won(resolvedExposed.price)} · ${resolvedExposed.adminSourceLabel}`
-                                  : '미설정'}
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setEditing({ item: structuredClone(item), isNew: false })}
+                                title={`${MEMBERSHIP_STAGE_LABEL[tier]} 가격 편집`}
+                                className="text-right group cursor-pointer"
+                              >
+                                {tierResolved.price > 0 ? (
+                                  <div className="flex flex-col items-end leading-tight gap-0.5">
+                                    <span className="font-extrabold text-emerald-700 group-hover:underline">
+                                      {won(tierResolved.price)}
+                                    </span>
+                                    <span className="text-[10px] font-medium text-gray-400">
+                                      {tierResolved.adminSourceLabel}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <span className="text-gray-400 font-normal text-xs group-hover:text-emerald-700">
+                                    미설정
+                                  </span>
+                                )}
+                              </button>
                             )}
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setQuickPriceMode(true)}
-                            title="클릭하여 노출회원가(% 할인율 또는 할인가격) 편집"
-                            className="text-right group cursor-pointer"
-                          >
-                            {resolvedExposed.price > 0 ? (
-                              <div className="flex flex-col items-end leading-tight">
-                                <span className="font-extrabold text-emerald-700 group-hover:underline">
-                                  {won(resolvedExposed.price)}
-                                </span>
-                                <span className="text-[10.5px] font-medium text-gray-400">
-                                  {resolvedExposed.adminSourceLabel}
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="text-gray-400 font-normal text-xs group-hover:text-emerald-700">
-                                미설정
-                              </span>
-                            )}
-                          </button>
-                        )}
-                      </td>
+                          </td>
+                        );
+                      })}
                       <td className="px-3 py-3 text-center whitespace-nowrap">
                         <span className={`px-2 py-0.5 text-[11px] font-semibold rounded-full border ${STATUS_COLOR[item.status]}`}>
                           {STATUS_LABEL[item.status]}
@@ -808,7 +902,7 @@ export function ProductsPage() {
                 })}
               </tbody>
             </table>
-          </div>
+          </StickyScrollTable>
         )}
       </div>
     </div>
@@ -1033,119 +1127,232 @@ function ProductEditor({
             >
               <NumericInput className={inputCls} value={form.memberPrice ?? 0} onChange={val => patch('memberPrice', val)} placeholder="0" />
             </Label>
-            <div className="sm:col-span-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+            <div className="sm:col-span-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-4">
               {(() => {
                 const expType: ExposedMemberPriceType = form.exposedMemberPriceType ?? 'common';
-                const expResolved = resolveExposedMemberPrice(form, pricingDisplay);
+                const allTierResolved = resolveAllTierPrices(form, pricingDisplay);
+                const globalTierRules = getTierRules(pricingDisplay);
                 const commonPolicy = getCommonMemberPolicy(pricingDisplay);
+
+                const updateProductTierRule = (
+                  tier: MemberTier,
+                  rulePatch: Partial<ProductTierPriceRule>,
+                ) => {
+                  setForm((f) => {
+                    const prevEntry: ProductTierPriceRule = f.tierPricing?.[tier] ?? {
+                      mode: 'common',
+                      discountRate: DEFAULT_TIER_DISCOUNT_RATES[tier],
+                      price: allTierResolved[tier].price || f.price || 0,
+                    };
+                    const nextEntry: ProductTierPriceRule = { ...prevEntry, ...rulePatch };
+                    return {
+                      ...f,
+                      tierPricing: {
+                        ...(f.tierPricing ?? {}),
+                        [tier]: nextEntry,
+                      },
+                    };
+                  });
+                };
+
                 return (
                   <>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
-                        <div className="text-xs font-bold text-emerald-800">노출회원가 설정 (쇼핑몰 '회원가' 노출 가격)</div>
+                        <div className="text-xs font-bold text-emerald-800">
+                          단계별 회원가 설정 (베이직 · 웰컴 · 프리미엄 · VIP)
+                        </div>
                         <p className="text-[11px] text-gray-500 mt-0.5">
-                          % 할인율 또는 할인가격(원)을 직접 입력하거나 공통회원가 정책({commonPolicy.summaryLabel})을 따를 수 있습니다.
+                          기본은 고객관리의 단계별 공통 정책({commonPolicy.allTiersSummaryLabel})을 따르며, 이 제품만 단계별 할인율(%) 또는 할인가격(원)을 개별 지정할 수도 있습니다.
                         </p>
                       </div>
-                      <div className="text-right tabular-nums">
-                        <div className="text-[10.5px] font-semibold text-gray-500">최종 노출회원가</div>
-                        <div className="text-base font-extrabold text-emerald-700">
-                          {expResolved.price > 0 ? won(expResolved.price) : '미설정'}
-                          {expResolved.discountRate > 0 && (
-                            <span className="ml-1 text-xs font-bold text-emerald-600">
-                              ({expResolved.discountRate}%↓)
+                    </div>
+
+                    {/* 4-Tier Per-Product Override Grid */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      {MEMBER_TIERS.map((tier) => {
+                        const entry = form.tierPricing?.[tier];
+                        const tierMode: ExposedMemberPriceType = entry?.mode ?? 'common';
+                        const resolved = allTierResolved[tier];
+                        const globalBenefit = formatTierRuleBenefit(globalTierRules[tier]);
+
+                        return (
+                          <div
+                            key={tier}
+                            className="rounded-xl border border-emerald-200/80 bg-white p-3 space-y-2.5 flex flex-col justify-between"
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-xs font-extrabold text-gray-900">
+                                  {MEMBERSHIP_STAGE_LABEL[tier]}
+                                </span>
+                                <span className="text-xs font-extrabold text-emerald-700 tabular-nums">
+                                  {resolved.price > 0 ? won(resolved.price) : '미설정'}
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-3 rounded-lg border border-gray-200 bg-gray-100 p-0.5 text-[10.5px] font-bold">
+                                {(
+                                  [
+                                    ['common', '공통기준'],
+                                    ['rate', '% 할인'],
+                                    ['price', '할인가격'],
+                                  ] as [ExposedMemberPriceType, string][]
+                                ).map(([m, label]) => (
+                                  <button
+                                    key={m}
+                                    type="button"
+                                    onClick={() =>
+                                      updateProductTierRule(tier, {
+                                        mode: m,
+                                        discountRate:
+                                          entry?.discountRate ??
+                                          (resolved.discountRate || DEFAULT_TIER_DISCOUNT_RATES[tier]),
+                                        price:
+                                          entry?.price && entry.price > 0
+                                            ? entry.price
+                                            : resolved.price || form.price || 0,
+                                      })
+                                    }
+                                    className={`h-6 rounded transition-colors ${
+                                      tierMode === m
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'text-gray-600 hover:text-gray-900'
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {tierMode === 'common' && (
+                                <div className="text-[11px] text-gray-500">
+                                  공통 정책 적용 ({globalBenefit})
+                                </div>
+                              )}
+
+                              {tierMode === 'rate' && (
+                                <div className="flex items-center gap-1.5 bg-gray-50 border border-emerald-300 rounded-lg px-2 h-8">
+                                  <NumericInput
+                                    value={entry?.discountRate ?? DEFAULT_TIER_DISCOUNT_RATES[tier]}
+                                    min={0}
+                                    max={99}
+                                    onChange={(val) =>
+                                      updateProductTierRule(tier, { mode: 'rate', discountRate: val })
+                                    }
+                                    placeholder="0"
+                                    className="flex-1 text-right text-xs font-extrabold text-gray-900 outline-none bg-transparent tabular-nums"
+                                  />
+                                  <span className="text-[11px] font-bold text-gray-500">% 할인</span>
+                                </div>
+                              )}
+
+                              {tierMode === 'price' && (
+                                <div className="flex items-center gap-1.5 bg-gray-50 border border-emerald-300 rounded-lg px-2 h-8">
+                                  <NumericInput
+                                    value={entry?.price ?? 0}
+                                    min={0}
+                                    max={100000000}
+                                    onChange={(val) =>
+                                      updateProductTierRule(tier, { mode: 'price', price: val })
+                                    }
+                                    placeholder="할인가격"
+                                    className="flex-1 text-right text-xs font-extrabold text-gray-900 outline-none bg-transparent tabular-nums"
+                                  />
+                                  <span className="text-[11px] font-bold text-gray-500">원</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="text-[10.5px] text-emerald-700 font-semibold tabular-nums pt-1 border-t border-gray-100 flex justify-between">
+                              <span>{MEMBERSHIP_STAGE_SHORT_LABEL[tier]} 적용가</span>
+                              <span>
+                                {resolved.discountRate > 0 ? `${resolved.discountRate}%↓` : resolved.adminSourceLabel}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Optional All-Tier Single Fixed Override */}
+                    <div className="pt-2 border-t border-emerald-200/70 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-gray-600">
+                          전 등급 동일 단일 고정 회원가 (선택 — 단계별 차등 적용 시 [단계별 정책 따름] 유지)
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {([
+                            ['common', '단계별 정책 따름 (권장)'],
+                            ['rate', '전 등급 동일 %'],
+                            ['price', '전 등급 동일 할인가격(원)'],
+                          ] as const).map(([mode, label]) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => {
+                                setForm((f) => ({
+                                  ...f,
+                                  exposedMemberPriceType: mode,
+                                  exposedMemberDiscountRate:
+                                    mode === 'rate' && !(f.exposedMemberDiscountRate ?? 0)
+                                      ? allTierResolved.basic.discountRate || 10
+                                      : f.exposedMemberDiscountRate,
+                                  exposedMemberPrice:
+                                    mode === 'price' && !(f.exposedMemberPrice ?? 0)
+                                      ? allTierResolved.basic.price || f.memberPrice || f.price
+                                      : f.exposedMemberPrice,
+                                }));
+                              }}
+                              className={`h-7 px-2.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                                expType === mode
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-white text-gray-600 border-gray-200 hover:border-emerald-400'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {expType === 'rate' && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="inline-flex items-center gap-1.5 bg-white border border-emerald-300 rounded-lg px-3 h-9">
+                            <NumericInput
+                              value={form.exposedMemberDiscountRate ?? 0}
+                              min={0}
+                              max={99}
+                              onChange={(val) => patch('exposedMemberDiscountRate', val)}
+                              placeholder="0"
+                              className="w-14 text-right text-sm font-extrabold text-gray-900 outline-none tabular-nums"
+                            />
+                            <span className="text-xs font-bold text-gray-500">% 할인</span>
+                          </div>
+                          {form.price > 0 && (
+                            <span className="text-xs text-gray-600 tabular-nums">
+                              → <b className="text-emerald-700">{won(calculateDiscountedPrice(form.price, form.exposedMemberDiscountRate ?? 0))}</b>
                             </span>
                           )}
                         </div>
-                      </div>
-                    </div>
+                      )}
 
-                    <div className="flex flex-wrap gap-2">
-                      {([
-                        ['common', `공통 정책 따름 (${commonPolicy.summaryLabel})`],
-                        ['rate', '% 할인율 직접 입력'],
-                        ['price', '할인가격(원) 직접 입력'],
-                      ] as const).map(([mode, label]) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => {
-                            setForm((f) => ({
-                              ...f,
-                              exposedMemberPriceType: mode,
-                              exposedMemberDiscountRate:
-                                mode === 'rate' && !(f.exposedMemberDiscountRate ?? 0)
-                                  ? expResolved.discountRate || 10
-                                  : f.exposedMemberDiscountRate,
-                              exposedMemberPrice:
-                                mode === 'price' && !(f.exposedMemberPrice ?? 0)
-                                  ? expResolved.price || f.memberPrice || f.price
-                                  : f.exposedMemberPrice,
-                            }));
-                          }}
-                          className={`h-9 px-3.5 rounded-lg text-xs font-bold border transition-colors ${
-                            expType === mode
-                              ? 'bg-emerald-600 text-white border-emerald-600'
-                              : 'bg-white text-gray-700 border-gray-200 hover:border-emerald-400'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {expType === 'rate' && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="inline-flex items-center gap-1.5 bg-white border border-emerald-300 rounded-lg px-3 h-10 focus-within:border-emerald-600">
-                          <NumericInput
-                            value={form.exposedMemberDiscountRate ?? 0}
-                            min={0}
-                            max={99}
-                            onChange={(val) => patch('exposedMemberDiscountRate', val)}
-                            placeholder="0"
-                            className="w-16 text-right text-sm font-extrabold text-gray-900 outline-none tabular-nums"
-                          />
-                          <span className="text-xs font-bold text-gray-500">% 할인</span>
-                        </div>
-                        {[5, 10, 15, 20, 25, 30].map((r) => (
-                          <button
-                            key={r}
-                            type="button"
-                            onClick={() => patch('exposedMemberDiscountRate', r)}
-                            className={`h-8 px-2.5 rounded-lg text-xs font-bold border ${
-                              (form.exposedMemberDiscountRate ?? 0) === r
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-white text-gray-600 border-gray-200 hover:border-emerald-400'
-                            }`}
-                          >
-                            {r}%
-                          </button>
-                        ))}
-                        {form.price > 0 && (
-                          <span className="text-xs text-gray-600 tabular-nums ml-1">
-                            → <b className="text-emerald-700">{won(calculateDiscountedPrice(form.price, form.exposedMemberDiscountRate ?? 0))}</b>
+                      {expType === 'price' && (
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <div className="w-48">
+                            <NumericInput
+                              className={inputCls}
+                              value={form.exposedMemberPrice ?? 0}
+                              onChange={(val) => patch('exposedMemberPrice', val)}
+                              placeholder="할인가격 입력 (원)"
+                            />
+                          </div>
+                          <span className="text-xs text-gray-600 tabular-nums">
+                            전 등급 동일 고정 회원가 (단계별 개별 설정이 없는 등급에 적용)
                           </span>
-                        )}
-                      </div>
-                    )}
-
-                    {expType === 'price' && (
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <div className="w-56">
-                          <NumericInput
-                            className={inputCls}
-                            value={form.exposedMemberPrice ?? 0}
-                            onChange={(val) => patch('exposedMemberPrice', val)}
-                            placeholder="할인가격 입력 (원)"
-                          />
                         </div>
-                        <span className="text-xs text-gray-600 tabular-nums">
-                          {form.price > 0 && (form.exposedMemberPrice ?? 0) > 0 && (form.exposedMemberPrice ?? 0) < form.price
-                            ? `일반가 대비 ${Math.round(((form.price - (form.exposedMemberPrice ?? 0)) / form.price) * 100)}% 할인`
-                            : '원 단위로 직접 입력'}
-                        </span>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </>
                 );
               })()}
@@ -1488,6 +1695,37 @@ function ProductEditor({
             </div>
           </div>
         )}
+      </div>
+
+      {/* 하단 고정 액션 바 */}
+      <div className="sticky bottom-0 z-20 bg-white/95 backdrop-blur border border-gray-200 rounded-2xl px-5 py-3 flex flex-wrap items-center justify-between gap-3 shadow-[0_-4px_16px_-4px_rgba(0,0,0,0.08)]">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="px-3.5 h-9 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+        >
+          ← 목록으로 돌아가기
+        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!isNew && (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteOpen(true)}
+              disabled={busy}
+              className="h-9 px-4 rounded-xl border border-red-200 text-red-600 text-xs font-semibold hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+            >
+              삭제
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={save}
+            disabled={busy}
+            className="h-9 px-6 rounded-xl bg-brand text-white text-xs font-bold hover:bg-brand-dark disabled:opacity-50 cursor-pointer"
+          >
+            {busy ? saveStatus || '저장 중…' : '변경사항 저장'}
+          </button>
+        </div>
       </div>
     </div>
   );
