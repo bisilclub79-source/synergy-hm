@@ -1,13 +1,16 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { lazy, StrictMode, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
-import { AdminApp } from './admin/AdminApp.tsx';
 import { I18nProvider } from './i18n.tsx';
 import { CatalogProvider } from './store/catalog.tsx';
 import { CartProvider } from './cart.tsx';
 import { AuthProvider } from './lib/auth.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
+
+const AdminApp = lazy(() =>
+  import('./admin/AdminApp.tsx').then((m) => ({ default: m.AdminApp })),
+);
 
 function RootRouter() {
   const [isAdminRoute, setIsAdminRoute] = useState(() =>
@@ -23,7 +26,11 @@ function RootRouter() {
   }, []);
 
   if (isAdminRoute) {
-    return <AdminApp />;
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-gray-50" />}>
+        <AdminApp />
+      </Suspense>
+    );
   }
 
   return (

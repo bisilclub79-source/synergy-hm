@@ -1,8 +1,15 @@
 import type { Express, Request } from 'express';
 import fs from 'fs';
 import path from 'path';
-import type { CatalogItem, SeoSettings, ShopConfig } from '../src/types';
+import type { CatalogItem, FullShopSettings, SeoSettings, ShopConfig } from '../src/types';
+import { OFFICIAL_MEMBER_PRICES } from '../src/data';
 import { mergeWithMasterInfo } from '../src/catalog';
+import {
+  clampDiscountRate,
+  DEFAULT_PRICING_DISPLAY,
+  sanitizeProductTierPricing,
+  sanitizeTierRulesMap,
+} from '../src/lib/pricing';
 import {
   DEFAULT_SEO_SETTINGS,
   extractVerificationToken,
@@ -31,6 +38,20 @@ function loadFirebaseAppletConfig(): FirestoreAppletConfig {
 
 const FIREBASE_CFG = loadFirebaseAppletConfig();
 
+/**
+ * 검색엔진 크롤러 및 메신저·SNS 미리보기 봇 판별.
+ * 실제 사용자 브라우저에는 #root 내부 텍스트형 SEO 스냅샷을 주입하지 않아
+ * 초기 로딩 시 텍스트 화면이 잠깐 보였다가 홈으로 넘어가는 플래시 현상을 완전히 제거합니다.
+ */
+const CRAWLER_UA_REGEX =
+  /googlebot|adsbot|inspectiontool|mediapartners-google|apis-google|yeti|naverbot|daumoa|bingbot|slurp|duckduckbot|baiduspider|yandexbot|applebot|facebookexternalhit|facebot|twitterbot|kakaotalk-scrap|slackbot|telegrambot|whatsapp|discordbot|linkedinbot|pinterest|petalbot|embedly|quora link preview|outbrain|vkshare|w3c_validator/i;
+
+export function isSearchOrSocialCrawler(userAgent?: string | string[]): boolean {
+  const ua = Array.isArray(userAgent) ? userAgent.join(' ') : String(userAgent || '');
+  if (!ua) return false;
+  return CRAWLER_UA_REGEX.test(ua);
+}
+
 function decodeFsValue(val: any): any {
   if (!val || typeof val !== 'object') return undefined;
   if ('stringValue' in val) return val.stringValue;
@@ -58,191 +79,350 @@ interface CachedSeoData {
   fetchedAt: number;
   seo: SeoSettings;
   shop: ShopConfig['shop'];
+  bootstrapSettings: Partial<FullShopSettings>;
 }
 
 interface CachedProducts {
   fetchedAt: number;
   items: CatalogItem[];
+  fromFirestore: boolean;
 }
 
 const SEO_TTL_MS = 60_000;
 const PRODUCTS_TTL_MS = 300_000;
+const BROWSER_COLD_BUDGET_MS = 180;
+
 let seoCache: CachedSeoData | null = null;
 let productsCache: CachedProducts | null = null;
+let seoRefreshPromise: Promise<CachedSeoData> | null = null;
+let productsRefreshPromise: Promise<CachedProducts> | null = null;
 
 export function invalidateSeoCache() {
   seoCache = null;
   productsCache = null;
+  void warmSeoCache();
 }
 
-async function fetchShopDocFromFirestoreRest(): Promise<{
-  seo?: Partial<SeoSettings>;
-  shop?: Partial<ShopConfig['shop']>;
-} | null> {
+function buildFallbackSeoData(): CachedSeoData {
+  const local = getSettings();
+  const rawSeo: Partial<SeoSettings> = {
+    ...DEFAULT_SEO_SETTINGS,
+    siteUrl: normalizeSiteUrl(process.env.SITE_URL || DEFAULT_SEO_SETTINGS.siteUrl),
+    googleVerification: extractVerificationToken(
+      process.env.GOOGLE_SITE_VERIFICATION || DEFAULT_SEO_SETTINGS.googleVerification,
+    ),
+    naverVerification: extractVerificationToken(
+      process.env.NAVER_SITE_VERIFICATION || DEFAULT_SEO_SETTINGS.naverVerification,
+    ),
+    googleHtmlFile: sanitizeVerificationFilename(
+      process.env.GOOGLE_VERIFY_FILE || DEFAULT_SEO_SETTINGS.googleHtmlFile,
+      'google',
+    ),
+    naverHtmlFile: sanitizeVerificationFilename(
+      process.env.NAVER_VERIFY_FILE || DEFAULT_SEO_SETTINGS.naverHtmlFile,
+      'naver',
+    ),
+  };
+  const seo = sanitizeSeoSettings(rawSeo);
+  return {
+    fetchedAt: 0,
+    seo,
+    shop: local.shop,
+    bootstrapSettings: {
+      shop: local.shop,
+      seo,
+    },
+  };
+}
+
+async function fetchShopDocFromFirestoreRest(): Promise<Record<string, any> | null> {
   const { projectId, apiKey, firestoreDatabaseId } = FIREBASE_CFG;
   if (!projectId || !apiKey) return null;
   const dbId = firestoreDatabaseId || '(default)';
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/settings/shop?key=${encodeURIComponent(apiKey)}`;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), 3000);
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
     const json: any = await res.json();
     const fields = json?.fields;
     if (!fields) return null;
-    const decoded = decodeFsValue({ mapValue: { fields } }) as Record<string, any>;
-    return {
-      seo: decoded?.seo,
-      shop: decoded?.shop,
-    };
+    return decodeFsValue({ mapValue: { fields } }) as Record<string, any>;
   } catch {
     return null;
   }
 }
 
-export async function getLiveSeoData(): Promise<{
-  seo: SeoSettings;
-  shop: ShopConfig['shop'];
-}> {
-  if (seoCache && Date.now() - seoCache.fetchedAt < SEO_TTL_MS) {
-    return { seo: seoCache.seo, shop: seoCache.shop };
-  }
-  const localShop = getSettings().shop;
-  const remote = await fetchShopDocFromFirestoreRest();
-  const mergedShop: ShopConfig['shop'] = {
-    ...localShop,
-    ...(remote?.shop ?? {}),
-  };
+async function refreshSeoDataInternal(): Promise<CachedSeoData> {
+  if (seoRefreshPromise) return seoRefreshPromise;
+  seoRefreshPromise = (async () => {
+    try {
+      const local = getSettings();
+      const remote = await fetchShopDocFromFirestoreRest();
+      const mergedShop: ShopConfig['shop'] = {
+        ...local.shop,
+        ...(remote?.shop ?? {}),
+      };
 
-  const rawSeo: Partial<SeoSettings> = {
-    ...DEFAULT_SEO_SETTINGS,
-    ...(remote?.seo ?? {}),
-  };
+      const rawSeo: Partial<SeoSettings> = {
+        ...DEFAULT_SEO_SETTINGS,
+        ...(remote?.seo ?? {}),
+      };
 
-  // Fallback to environment variables or built-in defaults when Firestore fields are empty
-  if (!rawSeo.siteUrl) {
-    rawSeo.siteUrl = normalizeSiteUrl(process.env.SITE_URL || DEFAULT_SEO_SETTINGS.siteUrl);
-  }
-  if (!rawSeo.googleVerification) {
-    rawSeo.googleVerification = extractVerificationToken(
-      process.env.GOOGLE_SITE_VERIFICATION || DEFAULT_SEO_SETTINGS.googleVerification,
-    );
-  }
-  if (!rawSeo.naverVerification) {
-    rawSeo.naverVerification = extractVerificationToken(
-      process.env.NAVER_SITE_VERIFICATION || DEFAULT_SEO_SETTINGS.naverVerification,
-    );
-  }
-  if (!rawSeo.googleHtmlFile) {
-    rawSeo.googleHtmlFile = sanitizeVerificationFilename(
-      process.env.GOOGLE_VERIFY_FILE || DEFAULT_SEO_SETTINGS.googleHtmlFile,
-      'google',
-    );
-  }
-  if (!rawSeo.naverHtmlFile) {
-    rawSeo.naverHtmlFile = sanitizeVerificationFilename(
-      process.env.NAVER_VERIFY_FILE || DEFAULT_SEO_SETTINGS.naverHtmlFile,
-      'naver',
-    );
-  }
+      if (!rawSeo.siteUrl) {
+        rawSeo.siteUrl = normalizeSiteUrl(process.env.SITE_URL || DEFAULT_SEO_SETTINGS.siteUrl);
+      }
+      if (!rawSeo.googleVerification) {
+        rawSeo.googleVerification = extractVerificationToken(
+          process.env.GOOGLE_SITE_VERIFICATION || DEFAULT_SEO_SETTINGS.googleVerification,
+        );
+      }
+      if (!rawSeo.naverVerification) {
+        rawSeo.naverVerification = extractVerificationToken(
+          process.env.NAVER_SITE_VERIFICATION || DEFAULT_SEO_SETTINGS.naverVerification,
+        );
+      }
+      if (!rawSeo.googleHtmlFile) {
+        rawSeo.googleHtmlFile = sanitizeVerificationFilename(
+          process.env.GOOGLE_VERIFY_FILE || DEFAULT_SEO_SETTINGS.googleHtmlFile,
+          'google',
+        );
+      }
+      if (!rawSeo.naverHtmlFile) {
+        rawSeo.naverHtmlFile = sanitizeVerificationFilename(
+          process.env.NAVER_VERIFY_FILE || DEFAULT_SEO_SETTINGS.naverHtmlFile,
+          'naver',
+        );
+      }
 
-  const seo = sanitizeSeoSettings(rawSeo);
-  seoCache = { fetchedAt: Date.now(), seo, shop: mergedShop };
-  return { seo, shop: mergedShop };
+      const seo = sanitizeSeoSettings(rawSeo);
+      const remotePricing = remote?.pricingDisplay;
+      const pricingDisplay = remotePricing
+        ? {
+            guestView:
+              remotePricing.guestView === 'both' ? ('both' as const) : ('retail_only' as const),
+            memberView:
+              remotePricing.memberView === 'member_only'
+                ? ('member_only' as const)
+                : ('both' as const),
+            tierRules: sanitizeTierRulesMap(remotePricing.tierRules),
+            memberPricingType:
+              remotePricing.memberPricingType === 'eagles'
+                ? ('eagles' as const)
+                : ('discount_rate' as const),
+            memberDiscountRate: clampDiscountRate(remotePricing.memberDiscountRate ?? 5),
+          }
+        : DEFAULT_PRICING_DISPLAY;
+
+      const { sweetTrackerApiKey: _omitSecret, ...publicLocalShipping } = local.shipping;
+      const bootstrapSettings: Partial<FullShopSettings> = {
+        shop: mergedShop,
+        ...(remote?.shipping
+          ? { shipping: { ...publicLocalShipping, ...remote.shipping } }
+          : { shipping: publicLocalShipping }),
+        ...(remote?.assistant ? { assistant: { ...local.assistant, ...remote.assistant } } : {}),
+        pricingDisplay,
+        seo,
+        paymentMode: remote?.paymentMode === 'portone' ? 'portone' : 'mock',
+        ...(remote?.portonePublic ? { portonePublic: remote.portonePublic } : {}),
+      };
+
+      const next: CachedSeoData = {
+        fetchedAt: Date.now(),
+        seo,
+        shop: mergedShop,
+        bootstrapSettings,
+      };
+      seoCache = next;
+      return next;
+    } finally {
+      seoRefreshPromise = null;
+    }
+  })();
+  return seoRefreshPromise;
 }
 
-export async function fetchPublicProductsForSeo(): Promise<CatalogItem[]> {
-  if (productsCache && Date.now() - productsCache.fetchedAt < PRODUCTS_TTL_MS) {
-    return productsCache.items;
-  }
-
-  const { projectId, apiKey, firestoreDatabaseId } = FIREBASE_CFG;
-  if (projectId && apiKey) {
-    const dbId = firestoreDatabaseId || '(default)';
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:runQuery?key=${encodeURIComponent(apiKey)}`;
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: 'products' }],
-            where: {
-              fieldFilter: {
-                field: { fieldPath: 'status' },
-                op: 'IN',
-                value: {
-                  arrayValue: {
-                    values: [{ stringValue: 'active' }, { stringValue: 'soldout' }],
-                  },
-                },
-              },
-            },
-            limit: 250,
-          },
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (res.ok) {
-        const rows: any[] = await res.json();
-        const items: CatalogItem[] = [];
-        for (const row of rows) {
-          const fields = row?.document?.fields;
-          if (!fields) continue;
-          const docName = String(row.document.name || '');
-          const id = docName.split('/').pop() || '';
-          const decoded = decodeFsValue({ mapValue: { fields } }) as Record<string, any>;
-          if (!decoded?.name) continue;
-          items.push(
-            mergeWithMasterInfo({
-              id: decoded.id || id,
-              name: String(decoded.name || ''),
-              englishName: decoded.englishName || undefined,
-              price: Number(decoded.price || 0),
-              category: decoded.category || 'Core Nutrition',
-              legalType: decoded.legalType || 'unverified',
-              status: decoded.status || 'active',
-              sortOrder: Number(decoded.sortOrder || 0),
-              imageUrl: String(decoded.imageUrl || ''),
-              badge: decoded.badge || undefined,
-              spec: decoded.spec || undefined,
-              headline: String(decoded.headline || ''),
-              targets: Array.isArray(decoded.targets) ? decoded.targets : [],
-              ingredients: Array.isArray(decoded.ingredients) ? decoded.ingredients : [],
-              claims: Array.isArray(decoded.claims) ? decoded.claims : [],
-              features: Array.isArray(decoded.features) ? decoded.features : [],
-              usage: decoded.usage || undefined,
-              nutrition: Array.isArray(decoded.nutrition) ? decoded.nutrition : [],
-              faq: Array.isArray(decoded.faq) ? decoded.faq : [],
-              cautions: Array.isArray(decoded.cautions) ? decoded.cautions : [],
-              components: Array.isArray(decoded.components) ? decoded.components : [],
-              updatedAt: decoded.updatedAt ? String(decoded.updatedAt) : undefined,
-            }),
-          );
-        }
-        if (items.length > 0) {
-          items.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-          productsCache = { fetchedAt: Date.now(), items };
-          return items;
-        }
-      }
-    } catch {
-      // Fallback to local catalogStore below
+export async function getLiveSeoData(options?: { nonBlocking?: boolean }): Promise<{
+  seo: SeoSettings;
+  shop: ShopConfig['shop'];
+  bootstrapSettings: Partial<FullShopSettings>;
+}> {
+  const now = Date.now();
+  if (seoCache) {
+    if (now - seoCache.fetchedAt >= SEO_TTL_MS) {
+      void refreshSeoDataInternal();
+    }
+    if (options?.nonBlocking || now - seoCache.fetchedAt < SEO_TTL_MS) {
+      return seoCache;
     }
   }
 
-  try {
-    const localItems = await catalogStore.listPublic();
-    productsCache = { fetchedAt: Date.now(), items: localItems };
-    return localItems;
-  } catch {
-    return [];
+  const refresh = refreshSeoDataInternal();
+  if (!options?.nonBlocking) {
+    return refresh;
   }
+
+  const raced = await Promise.race([
+    refresh,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), BROWSER_COLD_BUDGET_MS)),
+  ]);
+  return raced ?? seoCache ?? buildFallbackSeoData();
+}
+
+async function refreshProductsInternal(): Promise<CachedProducts> {
+  if (productsRefreshPromise) return productsRefreshPromise;
+  productsRefreshPromise = (async () => {
+    try {
+      const { projectId, apiKey, firestoreDatabaseId } = FIREBASE_CFG;
+      if (projectId && apiKey) {
+        const dbId = firestoreDatabaseId || '(default)';
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:runQuery?key=${encodeURIComponent(apiKey)}`;
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 4000);
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'products' }],
+                where: {
+                  fieldFilter: {
+                    field: { fieldPath: 'status' },
+                    op: 'IN',
+                    value: {
+                      arrayValue: {
+                        values: [{ stringValue: 'active' }, { stringValue: 'soldout' }],
+                      },
+                    },
+                  },
+                },
+                limit: 250,
+              },
+            }),
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          if (res.ok) {
+            const rows: any[] = await res.json();
+            const items: CatalogItem[] = [];
+            for (const row of rows) {
+              const fields = row?.document?.fields;
+              if (!fields) continue;
+              const docName = String(row.document.name || '');
+              const docId = docName.split('/').pop() || '';
+              const decoded = decodeFsValue({ mapValue: { fields } }) as Record<string, any>;
+              if (!decoded?.name) continue;
+              const id = String(decoded.id || docId);
+              const resolvedMemberPrice =
+                decoded.memberPrice !== undefined && decoded.memberPrice !== null
+                  ? Number(decoded.memberPrice || 0)
+                  : (OFFICIAL_MEMBER_PRICES[id] ?? 0);
+              items.push(
+                mergeWithMasterInfo({
+                  id,
+                  name: String(decoded.name || ''),
+                  englishName: decoded.englishName || undefined,
+                  price: Number(decoded.price || 0),
+                  memberPrice: resolvedMemberPrice,
+                  exposedMemberPriceType:
+                    decoded.exposedMemberPriceType === 'rate' ||
+                    decoded.exposedMemberPriceType === 'price'
+                      ? decoded.exposedMemberPriceType
+                      : 'common',
+                  exposedMemberPrice: Number(decoded.exposedMemberPrice || 0),
+                  exposedMemberDiscountRate: clampDiscountRate(
+                    decoded.exposedMemberDiscountRate ?? 0,
+                  ),
+                  tierPricing: sanitizeProductTierPricing(decoded.tierPricing),
+                  category: decoded.category || 'Core Nutrition',
+                  legalType: decoded.legalType || 'unverified',
+                  status: decoded.status || 'active',
+                  sortOrder: Number(decoded.sortOrder || 0),
+                  imageUrl: String(decoded.imageUrl || ''),
+                  gallery: Array.isArray(decoded.gallery) ? decoded.gallery : [],
+                  badge: decoded.badge || undefined,
+                  spec: decoded.spec || undefined,
+                  headline: String(decoded.headline || ''),
+                  targets: Array.isArray(decoded.targets) ? decoded.targets : [],
+                  ingredients: Array.isArray(decoded.ingredients) ? decoded.ingredients : [],
+                  claims: Array.isArray(decoded.claims) ? decoded.claims : [],
+                  features: Array.isArray(decoded.features) ? decoded.features : [],
+                  usage: decoded.usage || undefined,
+                  nutrition: Array.isArray(decoded.nutrition) ? decoded.nutrition : [],
+                  faq: Array.isArray(decoded.faq) ? decoded.faq : [],
+                  cautions: Array.isArray(decoded.cautions) ? decoded.cautions : [],
+                  components: Array.isArray(decoded.components) ? decoded.components : [],
+                  crossSell: Array.isArray(decoded.crossSell) ? decoded.crossSell : [],
+                  concerns: Array.isArray(decoded.concerns) ? decoded.concerns : [],
+                  keywords: Array.isArray(decoded.keywords) ? decoded.keywords : [],
+                  updatedAt: decoded.updatedAt ? String(decoded.updatedAt) : undefined,
+                }),
+              );
+            }
+            items.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+            const next: CachedProducts = {
+              fetchedAt: Date.now(),
+              items,
+              fromFirestore: true,
+            };
+            productsCache = next;
+            return next;
+          }
+        } catch {
+          // Fallback to local catalogStore below for SEO crawlers only
+        }
+      }
+
+      try {
+        const localItems = await catalogStore.listPublic();
+        const next: CachedProducts = {
+          fetchedAt: Date.now(),
+          items: localItems,
+          fromFirestore: false,
+        };
+        productsCache = next;
+        return next;
+      } catch {
+        return { fetchedAt: Date.now(), items: [], fromFirestore: false };
+      }
+    } finally {
+      productsRefreshPromise = null;
+    }
+  })();
+  return productsRefreshPromise;
+}
+
+export async function fetchPublicProductsForSeo(options?: {
+  nonBlocking?: boolean;
+}): Promise<CatalogItem[]> {
+  const now = Date.now();
+  if (productsCache) {
+    if (now - productsCache.fetchedAt >= PRODUCTS_TTL_MS) {
+      void refreshProductsInternal();
+    }
+    if (options?.nonBlocking || now - productsCache.fetchedAt < PRODUCTS_TTL_MS) {
+      return productsCache.items;
+    }
+  }
+
+  const refresh = refreshProductsInternal();
+  if (!options?.nonBlocking) {
+    return (await refresh).items;
+  }
+
+  const raced = await Promise.race([
+    refresh,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), BROWSER_COLD_BUDGET_MS)),
+  ]);
+  return raced?.items ?? productsCache?.items ?? [];
+}
+
+/** 서버 시작 직후 백그라운드에서 Firestore 제품·설정 캐시를 예열하여 첫 방문자 TTFB를 최소화 */
+export async function warmSeoCache(): Promise<void> {
+  await Promise.allSettled([refreshSeoDataInternal(), refreshProductsInternal()]);
 }
 
 export function resolveRequestOrigin(req: Request, configuredSiteUrl?: string): string {
@@ -275,8 +455,13 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function escapeJsonLd(data: unknown): string {
-  return JSON.stringify(data).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+function escapeJsonForScript(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 function formatIsoDate(raw?: string): string {
@@ -302,8 +487,49 @@ function fmtKrw(n: number): string {
 }
 
 /**
- * 네이버 Yeti · 구글봇이 JavaScript 실행 없이도 즉시 읽을 수 있는 초기 HTML 본문(SSR 스냅샷).
- * 브라우저에서는 React가 #root를 마운트하면서 대화형 쇼핑몰 UI로 자연스럽게 전환됩니다.
+ * 첫 화면(홈 카드 목록·배너·필터) 즉시 렌더링을 위한 경량 부트스트랩 데이터 직렬화.
+ * 번들에 내장된 PRODUCT_CONTENT와 클라이언트에서 자동 병합되므로 전송 용량을 최소화합니다.
+ */
+function buildClientBootstrapPayload(
+  items: CatalogItem[],
+  settings: Partial<FullShopSettings>,
+) {
+  const compactItems = items.map((p) => ({
+    id: p.id,
+    name: p.name,
+    ...(p.englishName ? { englishName: p.englishName } : {}),
+    price: p.price,
+    ...(p.memberPrice ? { memberPrice: p.memberPrice } : {}),
+    ...(p.exposedMemberPriceType && p.exposedMemberPriceType !== 'common'
+      ? { exposedMemberPriceType: p.exposedMemberPriceType }
+      : {}),
+    ...(p.exposedMemberPrice ? { exposedMemberPrice: p.exposedMemberPrice } : {}),
+    ...(p.exposedMemberDiscountRate
+      ? { exposedMemberDiscountRate: p.exposedMemberDiscountRate }
+      : {}),
+    ...(p.tierPricing ? { tierPricing: p.tierPricing } : {}),
+    category: p.category,
+    legalType: p.legalType,
+    status: p.status,
+    sortOrder: p.sortOrder,
+    imageUrl: p.imageUrl || '',
+    ...(p.gallery && p.gallery.length > 0 ? { gallery: p.gallery } : {}),
+    ...(p.badge ? { badge: p.badge } : {}),
+    ...(p.spec ? { spec: p.spec } : {}),
+    ...(p.headline ? { headline: p.headline } : {}),
+    ...(p.concerns && p.concerns.length > 0 ? { concerns: p.concerns } : {}),
+    ...(p.keywords && p.keywords.length > 0 ? { keywords: p.keywords } : {}),
+  }));
+
+  return {
+    items: compactItems,
+    settings,
+  };
+}
+
+/**
+ * 네이버 Yeti · 구글봇 등 검색/소셜 크롤러 전용 초기 HTML 본문(SSR 스냅샷).
+ * 일반 사용자 브라우저에는 주입하지 않아 초기 텍스트 화면 노출(플래시)이 발생하지 않습니다.
  */
 function renderSeoBodyHtml(params: {
   pathname: string;
@@ -385,15 +611,23 @@ function renderSeoBodyHtml(params: {
 }
 
 /**
- * HTML 요청 시 서버에서 직접 메타 태그(구글/네이버 소유확인 포함), OG, Canonical, JSON-LD,
- * 그리고 검색 로봇용 초기 HTML 본문을 주입합니다.
+ * HTML 요청 시 메타 태그(구글/네이버 소유확인 포함), OG, Canonical, JSON-LD를 주입합니다.
+ * - 검색/소셜 크롤러: #root 내부에 정적 SEO HTML 본문을 제공
+ * - 일반 브라우저: #root는 비워두어 플래시 없이 즉시 홈 화면을 렌더링하고,
+ *   메모리에 예열된 Firestore 카탈로그 부트스트랩 데이터를 인라인 주입하여 로딩 대기 시간을 최소화합니다.
  */
 export async function renderSeoHtml(templateHtml: string, req: Request): Promise<string> {
-  const { seo, shop } = await getLiveSeoData();
+  const isCrawler = isSearchOrSocialCrawler(req.headers['user-agent']);
+  const nonBlocking = !isCrawler;
   const pathname = req.path || '/';
-  const origin = resolveRequestOrigin(req, seo.siteUrl);
   const isAdminRoute = pathname.startsWith('/admin');
-  const products = isAdminRoute ? [] : await fetchPublicProductsForSeo();
+
+  const [{ seo, shop, bootstrapSettings }, products] = await Promise.all([
+    getLiveSeoData({ nonBlocking }),
+    isAdminRoute ? Promise.resolve([] as CatalogItem[]) : fetchPublicProductsForSeo({ nonBlocking }),
+  ]);
+
+  const origin = resolveRequestOrigin(req, seo.siteUrl);
 
   let pageTitle = seo.title;
   let pageDescription = seo.description;
@@ -450,7 +684,12 @@ export async function renderSeoHtml(templateHtml: string, req: Request): Promise
       '@context': 'https://schema.org',
       '@type': 'OnlineStore',
       name: '시너지에이치엠',
-      alternateName: ['Synergy HM', '시너지 HM', '시너지에이치엠 쇼핑몰', shop.companyName || '하라생활건강'],
+      alternateName: [
+        'Synergy HM',
+        '시너지 HM',
+        '시너지에이치엠 쇼핑몰',
+        shop.companyName || '하라생활건강',
+      ],
       url: origin,
       description: seo.description,
       logo: `${origin}/favicon-192x192.png`,
@@ -546,6 +785,18 @@ export async function renderSeoHtml(templateHtml: string, req: Request): Promise
     });
   }
 
+  const canInjectFirestoreBootstrap =
+    !isCrawler &&
+    !isAdminRoute &&
+    Boolean(productsCache?.fromFirestore) &&
+    products.length > 0;
+
+  const bootstrapScript = canInjectFirestoreBootstrap
+    ? `<script id="synergy-bootstrap">window.__SYNERGY_BOOTSTRAP__=${escapeJsonForScript(
+        buildClientBootstrapPayload(products, bootstrapSettings),
+      )};</script>`
+    : '';
+
   const isBrandOgBanner = pageImage.endsWith('/og-synergy-hm.png');
   const headLines = [
     `<title>${escapeHtml(pageTitle)}</title>`,
@@ -577,8 +828,9 @@ export async function renderSeoHtml(templateHtml: string, req: Request): Promise
     `<meta name="twitter:description" content="${escapeHtml(pageDescription)}" />`,
     pageImage ? `<meta name="twitter:image" content="${escapeHtml(pageImage)}" />` : '',
     !isAdminRoute
-      ? `<script id="synergy-hm-jsonld" type="application/ld+json">${escapeJsonLd(jsonLdGraph)}</script>`
+      ? `<script id="synergy-hm-jsonld" type="application/ld+json">${escapeJsonForScript(jsonLdGraph)}</script>`
       : '',
+    bootstrapScript,
   ].filter(Boolean);
 
   const injectedHead = `<!--SEO_HEAD_START-->\n    ${headLines.join('\n    ')}\n    <!--SEO_HEAD_END-->`;
@@ -587,15 +839,18 @@ export async function renderSeoHtml(templateHtml: string, req: Request): Promise
     ? templateHtml.replace(headMarkerRegex, () => injectedHead)
     : templateHtml.replace('</head>', `    ${headLines.join('\n    ')}\n  </head>`);
 
-  const ssrBody = renderSeoBodyHtml({
-    pathname,
-    origin,
-    seo,
-    shop,
-    products,
-    matchedProduct,
-    isAdminRoute,
-  });
+  const ssrBody = isCrawler
+    ? renderSeoBodyHtml({
+        pathname,
+        origin,
+        seo,
+        shop,
+        products,
+        matchedProduct,
+        isAdminRoute,
+      })
+    : '';
+
   const bodyMarkerRegex = /<!--SEO_BODY_START-->[\s\S]*?<!--SEO_BODY_END-->/;
   if (bodyMarkerRegex.test(output)) {
     output = output.replace(
@@ -607,14 +862,29 @@ export async function renderSeoHtml(templateHtml: string, req: Request): Promise
   return output;
 }
 
+const STATIC_ASSET_EXT_REGEX =
+  /\.(?:js|mjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|json|txt|xml)$/i;
+
 export function registerSeoRoutes(app: Express) {
-  // 0. www ↔ apex(비-www) 중복 인덱싱 방지를 위한 301 영구 리다이렉트 (예: www.synergy-hm.com → https://synergy-hm.com)
-  app.use(async (req, res, next) => {
+  // 0. www ↔ apex(비-www) 중복 인덱싱 방지를 위한 301 영구 리다이렉트 (정적 에셋 요청은 0ms 즉시 통과)
+  app.use((req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-    if (req.path.startsWith('/api/')) return next();
-    const { seo } = await getLiveSeoData();
-    const canonicalOrigin = normalizeSiteUrl(seo.siteUrl);
+    if (
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/assets/') ||
+      req.path.startsWith('/src/') ||
+      req.path.startsWith('/@') ||
+      req.path.startsWith('/node_modules/') ||
+      STATIC_ASSET_EXT_REGEX.test(req.path)
+    ) {
+      return next();
+    }
+
+    const configuredSiteUrl =
+      seoCache?.seo.siteUrl || process.env.SITE_URL || DEFAULT_SEO_SETTINGS.siteUrl;
+    const canonicalOrigin = normalizeSiteUrl(configuredSiteUrl);
     if (!canonicalOrigin) return next();
+
     try {
       const targetUrl = new URL(canonicalOrigin);
       const targetHost = targetUrl.hostname.toLowerCase();
@@ -720,9 +990,10 @@ export function registerSeoRoutes(app: Express) {
         const desc = p.headline
           ? `${p.name} - ${p.headline}`
           : `${p.name} | 시너지에이치엠(Synergy HM) 공식 제품`;
-        const pubDate = p.updatedAt && !Number.isNaN(new Date(p.updatedAt).getTime())
-          ? new Date(p.updatedAt).toUTCString()
-          : nowRfc;
+        const pubDate =
+          p.updatedAt && !Number.isNaN(new Date(p.updatedAt).getTime())
+            ? new Date(p.updatedAt).toUTCString()
+            : nowRfc;
         return [
           '    <item>',
           `      <title>${escapeXml(`${p.name} - 시너지에이치엠`)}</title>`,
@@ -754,21 +1025,24 @@ export function registerSeoRoutes(app: Express) {
   });
 
   // 4. 동적 HTML 소유확인 파일 서빙 (구글 google*.html / 네이버 naver*.html)
-  app.get(/^\/(google[a-zA-Z0-9_.\-]{4,100}\.html|naver[a-zA-Z0-9_.\-]{4,100}\.html)$/, async (req, res, next) => {
-    const filename = req.path.replace(/^\/+/, '');
-    const { seo } = await getLiveSeoData();
-    if (seo.googleHtmlFile && filename === seo.googleHtmlFile) {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
-      return res.send(`google-site-verification: ${filename}`);
-    }
-    if (seo.naverHtmlFile && filename === seo.naverHtmlFile) {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
-      return res.send(`naver-site-verification: ${filename}`);
-    }
-    return next();
-  });
+  app.get(
+    /^\/(google[a-zA-Z0-9_.\-]{4,100}\.html|naver[a-zA-Z0-9_.\-]{4,100}\.html)$/,
+    async (req, res, next) => {
+      const filename = req.path.replace(/^\/+/, '');
+      const { seo } = await getLiveSeoData();
+      if (seo.googleHtmlFile && filename === seo.googleHtmlFile) {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.send(`google-site-verification: ${filename}`);
+      }
+      if (seo.naverHtmlFile && filename === seo.naverHtmlFile) {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.send(`naver-site-verification: ${filename}`);
+      }
+      return next();
+    },
+  );
 
   // 5. 관리자 저장 시 서버 SEO 캐시 즉시 갱신
   app.post('/api/seo/refresh', (_req, res) => {

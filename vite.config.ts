@@ -23,6 +23,12 @@ export default defineConfig(() => {
         output: {
           manualChunks(id) {
             if (id.includes('node_modules')) {
+              if (id.includes('react-icons')) {
+                return 'auth-icons';
+              }
+              if (id.includes('@firebase/storage') || id.includes('firebase/storage')) {
+                return 'firebase-storage';
+              }
               if (id.includes('@firebase/firestore') || id.includes('firebase/firestore')) {
                 return 'firebase-firestore';
               }

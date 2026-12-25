@@ -3,27 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { Header } from './components/Header';
 import { HeroBanner } from './components/HeroBanner';
 import { Sidebar } from './components/Sidebar';
 import { ProductCard } from './components/ProductCard';
-import { ProductDetail } from './components/ProductDetail';
 import { ProductSearch } from './components/ProductSearch';
-import { CartDrawer } from './components/CartDrawer';
-import { Checkout } from './components/Checkout';
-import { OrderLookup } from './components/OrderLookup';
-import { AuthModal } from './components/AuthModal';
 import { TierWelcomeModal } from './components/TierBenefitsGuide';
-import { FirebaseSyncPanel } from './components/FirebaseSyncPanel';
 import { StoreFooter } from './components/StoreFooter';
 import {
   GUIDE_PATH_MAP,
   parseGuideSectionFromPath,
-  StoreGuidePage,
   type GuideSectionId,
-} from './components/StoreGuidePage';
+} from './components/guidePaths';
 import { categories } from './data';
 import { Product, ConcernTag } from './types';
 import { useI18n } from './i18n';
@@ -33,6 +26,28 @@ import { CONCERN_ORDER } from './catalog';
 import { useAuth } from './lib/auth';
 import { handlePaymentRedirect, PaymentResult } from './lib/payment';
 import { applyDocumentSeo } from './lib/seo';
+
+const ProductDetail = lazy(() =>
+  import('./components/ProductDetail').then((m) => ({ default: m.ProductDetail })),
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer })),
+);
+const Checkout = lazy(() =>
+  import('./components/Checkout').then((m) => ({ default: m.Checkout })),
+);
+const OrderLookup = lazy(() =>
+  import('./components/OrderLookup').then((m) => ({ default: m.OrderLookup })),
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal })),
+);
+const FirebaseSyncPanel = lazy(() =>
+  import('./components/FirebaseSyncPanel').then((m) => ({ default: m.FirebaseSyncPanel })),
+);
+const StoreGuidePage = lazy(() =>
+  import('./components/StoreGuidePage').then((m) => ({ default: m.StoreGuidePage })),
+);
 
 function parseProductIdFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
@@ -71,6 +86,15 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  // 홈 화면이 먼저 렌더링된 뒤 유휴 시간에 상세페이지·장바구니 청크를 백그라운드 예열
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void import('./components/ProductDetail');
+      void import('./components/CartDrawer');
+    }, 1400);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   const openGuidePage = (section: GuideSectionId) => {
     const nextPath = GUIDE_PATH_MAP[section];
     if (window.location.pathname !== nextPath) {
@@ -88,7 +112,7 @@ export default function App() {
   };
   const { t } = useI18n();
   const cart = useCart();
-  const { authReady, user } = useAuth();
+  const { authReady, user, authModalOpen, pendingEmailLinkPrompt } = useAuth();
   const userUid = user?.uid ?? '';
   const cartRef = useRef(cart);
   cartRef.current = cart;
@@ -123,15 +147,15 @@ export default function App() {
 
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
-    products.forEach(p => {
+    products.forEach((p) => {
       c[p.category] = (c[p.category] ?? 0) + 1;
     });
     return c;
   }, [products]);
 
   const filteredProducts = products
-    .filter(p => !selectedCategory || p.category === selectedCategory)
-    .filter(p => {
+    .filter((p) => !selectedCategory || p.category === selectedCategory)
+    .filter((p) => {
       if (!concern) return true;
       const tags = infoMap[p.id]?.concerns ?? [];
       if (concern === 'energy') {
@@ -142,12 +166,12 @@ export default function App() {
 
   const handleSelectConcern = (next: ConcernTag | null, keyId: string) => {
     setConcern(next);
-    setPoppedKey(prev => ({ id: keyId, tick: (prev?.tick ?? 0) + 1 }));
+    setPoppedKey((prev) => ({ id: keyId, tick: (prev?.tick ?? 0) + 1 }));
   };
 
   useEffect(() => {
     if (!pendingProductId || products.length === 0) return;
-    const found = products.find(p => p.id === pendingProductId);
+    const found = products.find((p) => p.id === pendingProductId);
     if (found) {
       setActiveProduct(found);
       setGuideSection(null);
@@ -159,7 +183,10 @@ export default function App() {
     setSelectedCategory(cat);
     setActiveProduct(null);
     setConcern(null);
-    if (window.location.pathname.startsWith('/product/') || window.location.pathname.startsWith('/guide/')) {
+    if (
+      window.location.pathname.startsWith('/product/') ||
+      window.location.pathname.startsWith('/guide/')
+    ) {
       window.history.pushState({}, '', '/');
     }
   };
@@ -227,13 +254,15 @@ export default function App() {
 
   if (guideSection) {
     return (
-      <StoreGuidePage
-        section={guideSection}
-        shop={shop}
-        shipping={config.shipping}
-        onSelectSection={openGuidePage}
-        onBack={closeGuidePage}
-      />
+      <Suspense fallback={<div className="min-h-screen bg-white" />}>
+        <StoreGuidePage
+          section={guideSection}
+          shop={shop}
+          shipping={config.shipping}
+          onSelectSection={openGuidePage}
+          onBack={closeGuidePage}
+        />
+      </Suspense>
     );
   }
 
@@ -254,25 +283,30 @@ export default function App() {
 
         <section className="flex-1 overflow-hidden relative flex flex-col bg-white">
           {activeProduct ? (
-            <ProductDetail
-              product={activeProduct}
-              products={products}
-              onBack={() => handleOpenProduct(null)}
-              onSelect={handleOpenProduct}
-              onAdded={() => setToast(true)}
-            />
+            <Suspense fallback={<div className="flex-1 bg-white" />}>
+              <ProductDetail
+                product={activeProduct}
+                products={products}
+                onBack={() => handleOpenProduct(null)}
+                onSelect={handleOpenProduct}
+                onAdded={() => setToast(true)}
+              />
+            </Suspense>
           ) : (
             <div className="flex-1 overflow-y-auto">
               {!selectedCategory && (
                 <HeroBanner
                   products={products}
                   onSelectCategory={navigate}
-                  onOpenProduct={p => handleOpenProduct(p)}
+                  onOpenProduct={(p) => handleOpenProduct(p)}
                   onScrollToCatalog={scrollToCatalog}
                 />
               )}
 
-              <div ref={catalogSectionRef} className="px-4 sm:px-8 lg:px-10 pt-3 pb-6 sm:py-5 lg:py-6">
+              <div
+                ref={catalogSectionRef}
+                className="px-4 sm:px-8 lg:px-10 pt-3 pb-6 sm:py-5 lg:py-6"
+              >
                 <div className="mb-3 pb-2.5 border-b border-gray-200">
                   <div className="flex items-center justify-between gap-3">
                     <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 tracking-tight shrink-0">
@@ -312,7 +346,7 @@ export default function App() {
                           {t.app.all}
                         </span>
                       </button>
-                      {CONCERN_ORDER.map(c => {
+                      {CONCERN_ORDER.map((c) => {
                         const active = concern === c;
                         const isPopping = poppedKey?.id === c;
                         return (
@@ -344,7 +378,7 @@ export default function App() {
                 {/* Mobile category navigation (directly above product cards) */}
                 <div className="md:hidden -mx-4 px-4 sm:-mx-8 sm:px-8 mb-3 overflow-x-auto scrollbar-hide">
                   <div className="flex gap-2">
-                    {[{ name: null as string | null }, ...categories].map(c => (
+                    {[{ name: null as string | null }, ...categories].map((c) => (
                       <button
                         type="button"
                         key={c.name ?? 'all'}
@@ -379,7 +413,9 @@ export default function App() {
                     ))}
                   </div>
                 ) : isEmpty ? (
-                  <FirebaseSyncPanel />
+                  <Suspense fallback={null}>
+                    <FirebaseSyncPanel />
+                  </Suspense>
                 ) : filteredProducts.length === 0 ? (
                   <div className="py-24 text-center text-gray-400 text-sm">{t.app.noResults}</div>
                 ) : (
@@ -426,10 +462,29 @@ export default function App() {
         </div>
       )}
 
-      <CartDrawer onOpenProfile={() => setProfileOpen(true)} />
-      <Checkout externalResult={redirectResult} onCloseResult={() => setRedirectResult(null)} />
-      <OrderLookup open={profileOpen} onClose={() => setProfileOpen(false)} />
-      <AuthModal />
+      {cart.isOpen && (
+        <Suspense fallback={null}>
+          <CartDrawer onOpenProfile={() => setProfileOpen(true)} />
+        </Suspense>
+      )}
+      {(Boolean(cart.checkoutLines) || Boolean(redirectResult)) && (
+        <Suspense fallback={null}>
+          <Checkout
+            externalResult={redirectResult}
+            onCloseResult={() => setRedirectResult(null)}
+          />
+        </Suspense>
+      )}
+      {profileOpen && (
+        <Suspense fallback={null}>
+          <OrderLookup open={profileOpen} onClose={() => setProfileOpen(false)} />
+        </Suspense>
+      )}
+      {(authModalOpen || pendingEmailLinkPrompt) && (
+        <Suspense fallback={null}>
+          <AuthModal />
+        </Suspense>
+      )}
       <TierWelcomeModal />
       <ProductSearch
         open={searchOpen}

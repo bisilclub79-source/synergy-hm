@@ -2,7 +2,7 @@ import "dotenv/config";
 import fs from "fs";
 import express from "express";
 import path from "path";
-import { registerSeoRoutes, renderSeoHtml } from "./server/seo";
+import { registerSeoRoutes, renderSeoHtml, warmSeoCache } from "./server/seo";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import { registerPaymentRoutes } from "./server/payments";
@@ -128,11 +128,21 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     const indexPath = path.join(distPath, 'index.html');
-    app.use(express.static(distPath, { index: false }));
+    const cachedIndexTemplate = fs.existsSync(indexPath)
+      ? fs.readFileSync(indexPath, 'utf8')
+      : '';
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        immutable: true,
+        maxAge: '1y',
+      }),
+    );
+    app.use(express.static(distPath, { index: false, maxAge: '1h' }));
     app.get(/.*/, async (req, res, next) => {
       if (req.path.startsWith('/api/')) return next();
       try {
-        const rawHtml = fs.readFileSync(indexPath, 'utf8');
+        const rawHtml = cachedIndexTemplate || fs.readFileSync(indexPath, 'utf8');
         const html = await renderSeoHtml(rawHtml, req);
         res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).send(html);
       } catch (e) {
@@ -140,6 +150,8 @@ async function startServer() {
       }
     });
   }
+
+  void warmSeoCache();
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}  (admin: http://localhost:${PORT}/admin)`);

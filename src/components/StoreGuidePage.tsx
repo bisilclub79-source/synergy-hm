@@ -1,18 +1,13 @@
 import { ArrowLeft, Building2, Clock, Mail, Phone, ShieldCheck, Truck } from 'lucide-react';
 import type { ShopConfig } from '../types';
 
-export type GuideSectionId = 'shipping' | 'legal';
+import {
+  GUIDE_PATH_MAP,
+  parseGuideSectionFromPath,
+  type GuideSectionId,
+} from './guidePaths';
 
-export const GUIDE_PATH_MAP: Record<GuideSectionId, string> = {
-  shipping: '/guide/shipping',
-  legal: '/guide/legal',
-};
-
-export function parseGuideSectionFromPath(pathname: string): GuideSectionId | null {
-  if (pathname === '/guide/shipping' || pathname === '/guide/returns') return 'shipping';
-  if (pathname === '/guide/legal') return 'legal';
-  return null;
-}
+export { GUIDE_PATH_MAP, parseGuideSectionFromPath, type GuideSectionId };
 
 const fmtWon = (n: number) => `₩${(n || 0).toLocaleString('ko-KR')}`;
 
