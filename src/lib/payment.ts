@@ -1,6 +1,7 @@
 import type { ResolvedLine } from '../cart';
 import type { PortOnePublicConfig } from '../types';
 import { createOrderFirestore, fetchShopSettings, finalizeCustomerOrderFirestore } from './firestoreStore';
+import type { OfficialAddressProof } from './koreanAddress';
 
 /**
  * 결제 클라이언트 — 회원(Firebase Firestore) 및 비회원(서버 API) 주문 저장 + PortOne(포트원) V2 브라우저 SDK 연동
@@ -178,7 +179,7 @@ function buildPortOneRequestPayload(params: {
     customer: {
       fullName: params.customer.name.trim(),
       phoneNumber: normalizeKoreanPhone(params.customer.phone),
-      email: params.customer.email.trim(),
+      email: params.customer.email.trim() || 'guest@synergy-hm.com',
       ...(params.shipping
         ? {
             address: {
@@ -246,6 +247,8 @@ export async function processPayment(params: {
   channelKeyOverride?: string;
   fallbackPublic?: PortOnePublicConfig;
   checkoutSource?: 'cart' | 'direct' | null;
+  addressProof?: OfficialAddressProof | null;
+  addressVerifiedToken?: string;
   lang: string;
 }): Promise<PaymentResult> {
   if (params.resolved.length === 0) {
@@ -259,7 +262,7 @@ export async function processPayment(params: {
   let authoritativeTotal = params.totalAmount;
 
   if (isGuest) {
-    // 비회원 주문: 서버에서 실상품 가격 및 배송비 검증 후 주문 생성
+    // 비회원 주문: 서버에서 실상품 가격·배송비·정식 주소 검증 후 주문 생성
     try {
       const prepRes = await fetch('/api/orders/prepare', {
         method: 'POST',
@@ -269,6 +272,8 @@ export async function processPayment(params: {
           customer: params.customer,
           shipping: params.shipping,
           payMethod: params.payMethod,
+          addressProof: params.addressProof ?? undefined,
+          addressVerifiedToken: params.addressVerifiedToken ?? undefined,
         }),
       });
       const prep = await prepRes.json().catch(() => ({}));
@@ -308,7 +313,11 @@ export async function processPayment(params: {
         shipping: params.shippingFee,
         totalAmount: params.totalAmount,
         payMethod: params.payMethod,
-        customer: params.customer,
+        customer: {
+          name: params.customer.name.trim(),
+          phone: params.customer.phone.trim(),
+          email: params.customer.email.trim() || 'member@synergy-hm.com',
+        },
         shippingAddress: params.shipping,
         status: 'READY',
         mode: config.mode,

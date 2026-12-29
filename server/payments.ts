@@ -5,6 +5,12 @@ import { getSettings, getPortOne, calcShippingFee } from './settings';
 import { orderStore, Order, OrderItem, OrderStatus } from './orderStore';
 import { fetchPublicProductsForSeo } from './seo';
 import { lookupCourierTracking, type TrackingLookupResult } from './tracking';
+import {
+  isValidKoreanCustomerName,
+  isValidKoreanPhone,
+  type OfficialAddressProof,
+} from '../src/lib/koreanAddress';
+import { verifyKoreanAddressOnServer } from './address';
 
 /**
  * PortOne(포트원) V2 결제 연동 라우트 (KG이니시스 inicis_v2 테스트모드 및 실결제 지원)
@@ -201,9 +207,28 @@ export function registerPaymentRoutes(app: Express) {
         address2: str(shipping?.address2, 200),
         memo: str(shipping?.memo, 200),
       };
-      if (!c.name || digits(c.phone).length < 9 || !EMAIL_RE.test(c.email) || !s.zip || !s.address1) {
-        return res.status(400).json({ error: '주문자 이름, 연락처, 이메일, 배송지 필수 정보를 확인해 주세요.' });
+      if (!isValidKoreanCustomerName(c.name)) {
+        return res.status(400).json({ error: '주문자 이름을 정확히 입력해 주세요. (2자 이상 한글 또는 영문)' });
       }
+      if (!isValidKoreanPhone(c.phone)) {
+        return res.status(400).json({ error: '올바른 대한민국 휴대폰 또는 전화번호를 입력해 주세요.' });
+      }
+      if (c.email && !EMAIL_RE.test(c.email)) {
+        return res.status(400).json({ error: '이메일 형식이 올바르지 않습니다.' });
+      }
+      const addrCheck = await verifyKoreanAddressOnServer({
+        zip: s.zip,
+        address1: s.address1,
+        proof: (req.body?.addressProof as OfficialAddressProof | null) ?? null,
+        verifiedToken: typeof req.body?.addressVerifiedToken === 'string' ? req.body.addressVerifiedToken : undefined,
+      });
+      if (!addrCheck.verified) {
+        return res.status(400).json({
+          error: addrCheck.reason || '대한민국 정식 주소 확인이 완료되어야 주문을 진행할 수 있습니다.',
+        });
+      }
+      s.zip = addrCheck.normalizedZip;
+      s.address1 = addrCheck.normalizedAddress1;
       const method = ['CARD', 'EASY_PAY', 'TRANSFER', 'VIRTUAL_ACCOUNT'].includes(payMethod) ? payMethod : 'CARD';
       const subtotal = orderItems.reduce((a, i) => a + i.unitPrice * i.qty, 0);
       const shippingFee = calcShippingFee(subtotal, s.zip);
@@ -344,15 +369,46 @@ export function registerPaymentRoutes(app: Express) {
 
   app.post('/api/orders/lookup', async (req, res) => {
     const orderId = str(req.body?.orderId, 64);
+    const name = str(req.body?.name, 50);
     const phone = digits(str(req.body?.phone, 20));
-    if (!orderId || !ORDER_ID_RE.test(orderId) || phone.length < 9) {
-      return res.status(400).json({ error: '주문번호와 휴대폰 번호를 정확히 입력해 주세요.' });
+    if (phone.length < 9) {
+      return res.status(400).json({ error: '주문자 휴대폰 번호를 정확히 입력해 주세요.' });
     }
-    const order = await orderStore.get(orderId);
-    if (!order || digits(order.customer.phone) !== phone) {
-      return res.status(404).json({ error: '일치하는 주문이 없습니다. 주문번호와 휴대폰 번호를 확인해 주세요.' });
+
+    if (orderId) {
+      if (!ORDER_ID_RE.test(orderId)) {
+        return res.status(400).json({ error: '주문번호 형식을 확인해 주세요.' });
+      }
+      const order = await orderStore.get(orderId);
+      if (!order || digits(order.customer.phone) !== phone) {
+        return res.status(404).json({ error: '일치하는 주문이 없습니다. 주문번호와 휴대폰 번호를 확인해 주세요.' });
+      }
+      const view = await buildGuestOrderView(order);
+      return res.json({ ...view, orders: [view] });
     }
-    res.json(await buildGuestOrderView(order));
+
+    if (!name || name.length < 2) {
+      return res.status(400).json({ error: '주문자 이름(또는 주문번호)과 휴대폰 번호를 입력해 주세요.' });
+    }
+
+    const normalizedName = name.replace(/\s+/g, '').toLowerCase();
+    const allOrders = await orderStore.list();
+    const matched = allOrders
+      .filter(
+        (o) =>
+          digits(o.customer.phone) === phone &&
+          o.customer.name.replace(/\s+/g, '').toLowerCase() === normalizedName,
+      )
+      .slice(0, 20);
+
+    if (matched.length === 0) {
+      return res.status(404).json({
+        error: '일치하는 비회원 주문 내역이 없습니다. 주문 시 입력한 이름과 휴대폰 번호를 확인해 주세요.',
+      });
+    }
+
+    const views = await Promise.all(matched.map((o) => buildGuestOrderView(o)));
+    return res.json({ ...views[0], orders: views });
   });
 
   app.post('/api/orders/guest-shipping', async (req, res) => {
@@ -377,10 +433,22 @@ export function registerPaymentRoutes(app: Express) {
       address2: str(req.body?.shippingAddress?.address2, 300),
       memo: str(req.body?.shippingAddress?.memo, 300),
     };
-    if (!nextShipping.zip || !nextShipping.address1) {
-      return res.status(400).json({ error: '우편번호와 기본 주소를 입력해 주세요.' });
+    const addrCheck = await verifyKoreanAddressOnServer({
+      zip: nextShipping.zip,
+      address1: nextShipping.address1,
+      proof: (req.body?.addressProof as OfficialAddressProof | null) ?? null,
+      verifiedToken: typeof req.body?.addressVerifiedToken === 'string' ? req.body.addressVerifiedToken : undefined,
+    });
+    if (!addrCheck.verified) {
+      return res.status(400).json({
+        error: addrCheck.reason || '정식 주소 검색으로 확인된 올바른 대한민국 주소만 저장할 수 있습니다.',
+      });
     }
-    order.shippingAddress = nextShipping;
+    order.shippingAddress = {
+      ...nextShipping,
+      zip: addrCheck.normalizedZip,
+      address1: addrCheck.normalizedAddress1,
+    };
     order.updatedAt = new Date().toISOString();
     order.history.push({
       at: order.updatedAt,

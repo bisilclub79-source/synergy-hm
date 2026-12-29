@@ -9,6 +9,7 @@ import {
   LogIn,
   Mail,
   MapPin,
+  Package,
   Search,
   Sparkles,
   User,
@@ -150,7 +151,7 @@ export function QuickAuthIconRows({
   );
 }
 
-export function AuthModal() {
+export function AuthModal({ onOpenOrderLookup }: { onOpenOrderLookup?: () => void } = {}) {
   const {
     user,
     busy,
@@ -617,6 +618,23 @@ export function AuthModal() {
                   onSelectApple={() => signInWithApple()}
                 />
               </div>
+
+              {onOpenOrderLookup && (
+                <div className="pt-3 border-t border-gray-100 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-gray-500">회원가입 없이 비회원으로 구매하셨나요?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeAuthModal();
+                      onOpenOrderLookup();
+                    }}
+                    className="inline-flex items-center gap-1 font-bold text-brand-dark hover:underline whitespace-nowrap cursor-pointer"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    주문내역/배송과정 조회
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

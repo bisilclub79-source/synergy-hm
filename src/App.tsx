@@ -12,6 +12,7 @@ import { ProductCard } from './components/ProductCard';
 import { ProductSearch } from './components/ProductSearch';
 import { TierWelcomeModal } from './components/TierBenefitsGuide';
 import { StoreFooter } from './components/StoreFooter';
+import { OrderAuthGatewayModal } from './components/OrderAuthGatewayModal';
 import {
   GUIDE_PATH_MAP,
   parseGuideSectionFromPath,
@@ -64,6 +65,7 @@ export default function App() {
   const [poppedKey, setPoppedKey] = useState<{ id: string; tick: number } | null>(null);
   const [toast, setToast] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [gatewayOpen, setGatewayOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [redirectResult, setRedirectResult] = useState<PaymentResult | null>(null);
   const [guideSection, setGuideSection] = useState<GuideSectionId | null>(() =>
@@ -112,7 +114,7 @@ export default function App() {
   };
   const { t } = useI18n();
   const cart = useCart();
-  const { authReady, user, authModalOpen, pendingEmailLinkPrompt } = useAuth();
+  const { authReady, user, authModalOpen, pendingEmailLinkPrompt, openAuthModal } = useAuth();
   const userUid = user?.uid ?? '';
   const cartRef = useRef(cart);
   cartRef.current = cart;
@@ -271,6 +273,8 @@ export default function App() {
       <Header
         selectedCategory={activeProduct ? '__detail' : selectedCategory}
         onNavigate={navigate}
+        onOpenOrders={() => setProfileOpen(true)}
+        onOpenGateway={() => setGatewayOpen(true)}
       />
 
       <main className="flex-1 flex overflow-hidden w-full relative">
@@ -472,6 +476,7 @@ export default function App() {
           <Checkout
             externalResult={redirectResult}
             onCloseResult={() => setRedirectResult(null)}
+            onOpenOrderLookup={() => setProfileOpen(true)}
           />
         </Suspense>
       )}
@@ -480,9 +485,21 @@ export default function App() {
           <OrderLookup open={profileOpen} onClose={() => setProfileOpen(false)} />
         </Suspense>
       )}
+      <OrderAuthGatewayModal
+        open={gatewayOpen}
+        onClose={() => setGatewayOpen(false)}
+        onSelectOrders={() => {
+          setGatewayOpen(false);
+          setProfileOpen(true);
+        }}
+        onSelectLogin={() => {
+          setGatewayOpen(false);
+          openAuthModal('login');
+        }}
+      />
       {(authModalOpen || pendingEmailLinkPrompt) && (
         <Suspense fallback={null}>
-          <AuthModal />
+          <AuthModal onOpenOrderLookup={() => setProfileOpen(true)} />
         </Suspense>
       )}
       <TierWelcomeModal />

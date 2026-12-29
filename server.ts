@@ -6,6 +6,7 @@ import { registerSeoRoutes, renderSeoHtml, warmSeoCache } from "./server/seo";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import { registerPaymentRoutes } from "./server/payments";
+import { registerAddressRoutes } from "./server/address";
 import { registerAdminRoutes } from "./server/admin";
 import { registerQuickAuthRoutes } from "./server/quickAuth";
 import { registerTrackingRoutes } from "./server/tracking";
@@ -102,6 +103,7 @@ async function startServer() {
   });
 
   registerPaymentRoutes(app);
+  registerAddressRoutes(app);
   registerTrackingRoutes(app);
   registerQuickAuthRoutes(app);
   registerAdminRoutes(app);

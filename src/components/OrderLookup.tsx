@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   Calendar,
+  Check,
   Edit3,
   ExternalLink,
   Lock,
@@ -29,6 +30,13 @@ import {
   syncOrdersTrackingStatusFirestore,
   updateCustomerOrderShippingFirestore,
 } from '../lib/firestoreStore';
+import {
+  formatKoreanPhone,
+  loadRecentGuestOrders,
+  verifyOfficialKoreanAddress,
+  type OfficialAddressProof,
+  type RecentGuestOrderRef,
+} from '../lib/koreanAddress';
 import { navigateApp } from '../lib/navigation';
 import {
   MEMBERSHIP_STAGE_LABEL,
@@ -44,6 +52,7 @@ import {
   type ShippingAddress,
 } from '../types';
 import { TierBenefitsGuide } from './TierBenefitsGuide';
+import { OfficialAddressModal, type SelectedOfficialAddress } from './OfficialAddressModal';
 
 interface OrderLookupProps {
   open: boolean;
@@ -75,6 +84,79 @@ function customerStatusLabel(status: OrderStatus): string {
 function isOrderPreShipmentModifiable(status: OrderStatus, trackingNo?: string): boolean {
   const hasTracking = Boolean(trackingNo && trackingNo.trim().length > 0);
   return !hasTracking && ['READY', 'VIRTUAL_ACCOUNT_ISSUED', 'PAID', 'PREPARING'].includes(status);
+}
+
+const DELIVERY_STEPS = [
+  { key: 'ordered', label: '주문접수' },
+  { key: 'preparing', label: '배송준비중' },
+  { key: 'shipped', label: '발송·배송중' },
+  { key: 'delivered', label: '배송완료' },
+] as const;
+
+function getDeliveryStepIndex(status: OrderStatus): number {
+  switch (status) {
+    case 'READY':
+    case 'VIRTUAL_ACCOUNT_ISSUED':
+      return 0;
+    case 'PAID':
+    case 'PREPARING':
+      return 1;
+    case 'SHIPPED':
+      return 2;
+    case 'DELIVERED':
+      return 3;
+    default:
+      return -1;
+  }
+}
+
+function DeliveryProgressBar({ status }: { status: OrderStatus }) {
+  const activeIdx = getDeliveryStepIndex(status);
+  if (activeIdx < 0) return null;
+  return (
+    <div className="rounded-xl bg-gray-50/90 border border-gray-100 px-3 py-2.5">
+      <div className="grid grid-cols-4 gap-1 relative">
+        {DELIVERY_STEPS.map((step, idx) => {
+          const done = idx < activeIdx;
+          const active = idx === activeIdx;
+          return (
+            <div key={step.key} className="flex flex-col items-center text-center relative">
+              {idx < DELIVERY_STEPS.length - 1 && (
+                <div
+                  aria-hidden="true"
+                  className={`absolute top-2.5 left-1/2 w-full h-0.5 ${
+                    done ? 'bg-brand' : 'bg-gray-200'
+                  }`}
+                />
+              )}
+              <div
+                className={`relative z-10 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold border transition-colors ${
+                  done
+                    ? 'bg-brand border-brand text-white'
+                    : active
+                      ? 'bg-white border-2 border-brand text-brand-dark shadow-xs'
+                      : 'bg-white border-gray-300 text-gray-400'
+                }`}
+              >
+                {done ? <Check className="w-3 h-3" /> : idx + 1}
+              </div>
+              <span
+                className={`mt-1 text-[10px] leading-tight whitespace-nowrap ${
+                  active
+                    ? 'font-extrabold text-brand-dark'
+                    : done
+                      ? 'font-semibold text-gray-700'
+                      : 'text-gray-400'
+                }`}
+              >
+                {step.label}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 function formatJoinDate(iso?: string, fallbackCreationTime?: string): string {
@@ -179,6 +261,8 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
   // Member order inline actions (address edit / cancel)
   const [editingAddrOrderId, setEditingAddrOrderId] = useState<string | null>(null);
   const [addrDraft, setAddrDraft] = useState<ShippingAddress>({ zip: '', address1: '', address2: '', memo: '' });
+  const [memberAddrProof, setMemberAddrProof] = useState<OfficialAddressProof | null>(null);
+  const [memberAddrVerified, setMemberAddrVerified] = useState(false);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [cancelReasonDraft, setCancelReasonDraft] = useState('');
   const [orderActionBusyId, setOrderActionBusyId] = useState<string | null>(null);
@@ -197,21 +281,30 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState('');
 
+  // Official address search modal target
+  const [addressModalTarget, setAddressModalTarget] = useState<'member-order' | 'guest-order' | 'profile' | null>(null);
+
   // Guest order lookup & self-service state
+  const [guestLookupMode, setGuestLookupMode] = useState<'namePhone' | 'orderIdPhone'>('namePhone');
+  const [guestName, setGuestName] = useState('');
   const [guestOrderId, setGuestOrderId] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
+  const [recentGuestOrders, setRecentGuestOrders] = useState<RecentGuestOrderRef[]>([]);
   const [guestLookupBusy, setGuestLookupBusy] = useState(false);
   const [guestLookupError, setGuestLookupError] = useState('');
   const [guestActionNotice, setGuestActionNotice] = useState('');
-  const [guestOrder, setGuestOrder] = useState<GuestOrderView | null>(null);
-  const [guestEditingAddr, setGuestEditingAddr] = useState(false);
+  const [guestOrders, setGuestOrders] = useState<GuestOrderView[]>([]);
+  const [guestEditingOrderId, setGuestEditingOrderId] = useState<string | null>(null);
   const [guestAddrDraft, setGuestAddrDraft] = useState<ShippingAddress>({
     zip: '',
     address1: '',
     address2: '',
     memo: '',
   });
-  const [guestCancelling, setGuestCancelling] = useState(false);
+  const [guestAddrProof, setGuestAddrProof] = useState<OfficialAddressProof | null>(null);
+  const [guestAddrToken, setGuestAddrToken] = useState<string | undefined>(undefined);
+  const [guestAddrVerified, setGuestAddrVerified] = useState(false);
+  const [guestCancellingOrderId, setGuestCancellingOrderId] = useState<string | null>(null);
   const [guestCancelReason, setGuestCancelReason] = useState('');
   const [guestActionBusy, setGuestActionBusy] = useState(false);
 
@@ -241,6 +334,7 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
     setOrderActionError('');
     setEditingAddrOrderId(null);
     setCancellingOrderId(null);
+    setRecentGuestOrders(loadRecentGuestOrders());
     if (uid) {
       setViewTab('orders');
       void loadMemberOrders(false);
@@ -310,23 +404,80 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
     }
   };
 
+  const handleOfficialAddressPicked = async (selected: SelectedOfficialAddress) => {
+    const target = addressModalTarget;
+    if (target === 'profile') {
+      setZip(selected.zip);
+      setAddress1(selected.address1);
+      return;
+    }
+    const verified = await verifyOfficialKoreanAddress({
+      zip: selected.zip,
+      address1: selected.address1,
+      proof: selected.proof,
+    });
+    if (target === 'member-order') {
+      setAddrDraft((d) => ({
+        ...d,
+        zip: verified.normalizedZip || selected.zip,
+        address1: verified.normalizedAddress1 || selected.address1,
+      }));
+      setMemberAddrProof(selected.proof);
+      setMemberAddrVerified(verified.verified);
+      if (!verified.verified) {
+        setOrderActionError(verified.reason || '정식 주소 확인에 실패했습니다.');
+      } else {
+        setOrderActionError('');
+      }
+    } else if (target === 'guest-order') {
+      setGuestAddrDraft((d) => ({
+        ...d,
+        zip: verified.normalizedZip || selected.zip,
+        address1: verified.normalizedAddress1 || selected.address1,
+      }));
+      setGuestAddrProof(selected.proof);
+      setGuestAddrToken(verified.verifiedToken);
+      setGuestAddrVerified(verified.verified);
+      if (!verified.verified) {
+        setGuestLookupError(verified.reason || '정식 주소 확인에 실패했습니다.');
+      } else {
+        setGuestLookupError('');
+      }
+    }
+  };
+
   const handleMemberSaveOrderAddress = async (order: OrderRecord) => {
     if (!addrDraft.zip.trim() || !addrDraft.address1.trim()) {
-      setOrderActionError('우편번호와 기본 주소를 모두 입력해 주세요.');
+      setOrderActionError('정식 주소 검색으로 우편번호와 기본 주소를 선택해 주세요.');
       return;
     }
     setOrderActionBusyId(order.orderId);
     setOrderActionError('');
     setOrderActionNotice('');
     try {
+      const check = await verifyOfficialKoreanAddress({
+        zip: addrDraft.zip,
+        address1: addrDraft.address1,
+        proof: memberAddrProof,
+      });
+      if (!check.verified) {
+        setOrderActionError(check.reason || '대한민국 정식 주소만 등록할 수 있습니다. "정식 주소 검색"을 이용해 주세요.');
+        return;
+      }
       const updated = await updateCustomerOrderShippingFirestore(
         order.orderId,
-        addrDraft,
+        {
+          ...addrDraft,
+          zip: check.normalizedZip,
+          address1: check.normalizedAddress1,
+        },
         fullSettings.shipping.couriers,
       );
       setOrders((prev) => prev.map((x) => (x.orderId === order.orderId ? updated : x)));
       setEditingAddrOrderId(null);
-      setOrderActionNotice(`주문(${order.orderId})의 배송지가 변경되었습니다.`);
+      setMemberAddrProof(null);
+      setMemberAddrVerified(false);
+      setOrderActionNotice(`주문(${order.orderId})의 배송지가 정식 주소로 변경되었습니다.`);
     } catch (e: any) {
       setOrderActionError(e?.message || '배송지 변경 중 오류가 발생했습니다.');
     } finally {
@@ -355,10 +506,36 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
     }
   };
 
-  const handleGuestSaveAddress = async () => {
-    if (!guestOrder) return;
+  const runGuestLookup = async (payload: { orderId?: string; name?: string; phone: string }) => {
+    setGuestLookupError('');
+    setGuestActionNotice('');
+    setGuestEditingOrderId(null);
+    setGuestCancellingOrderId(null);
+    setGuestOrders([]);
+    setGuestLookupBusy(true);
+    try {
+      const res = await fetch('/api/orders/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setGuestLookupError(data?.error || '일치하는 주문을 찾을 수 없습니다.');
+      } else {
+        const list: GuestOrderView[] = Array.isArray(data?.orders) ? data.orders : [data];
+        setGuestOrders(list);
+      }
+    } catch {
+      setGuestLookupError('주문 조회 중 네트워크 오류가 발생했습니다.');
+    } finally {
+      setGuestLookupBusy(false);
+    }
+  };
+
+  const handleGuestSaveAddress = async (targetOrder: GuestOrderView) => {
     if (!guestAddrDraft.zip.trim() || !guestAddrDraft.address1.trim()) {
-      setGuestLookupError('우편번호와 기본 주소를 모두 입력해 주세요.');
+      setGuestLookupError('정식 주소 검색으로 우편번호와 기본 주소를 선택해 주세요.');
       return;
     }
     setGuestActionBusy(true);
@@ -369,18 +546,23 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          orderId: guestOrder.orderId,
+          orderId: targetOrder.orderId,
           phone: guestPhone.trim(),
           shippingAddress: guestAddrDraft,
+          addressProof: guestAddrProof ?? undefined,
+          addressVerifiedToken: guestAddrToken ?? undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setGuestLookupError(data?.error || '배송지 변경에 실패했습니다.');
       } else {
-        setGuestOrder(data);
-        setGuestEditingAddr(false);
-        setGuestActionNotice('배송지가 변경되었습니다.');
+        setGuestOrders((prev) => prev.map((x) => (x.orderId === targetOrder.orderId ? data : x)));
+        setGuestEditingOrderId(null);
+        setGuestAddrProof(null);
+        setGuestAddrToken(undefined);
+        setGuestAddrVerified(false);
+        setGuestActionNotice(`주문(${targetOrder.orderId})의 배송지가 변경되었습니다.`);
       }
     } catch {
       setGuestLookupError('배송지 변경 중 네트워크 오류가 발생했습니다.');
@@ -389,8 +571,7 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
     }
   };
 
-  const handleGuestCancelOrder = async () => {
-    if (!guestOrder) return;
+  const handleGuestCancelOrder = async (targetOrder: GuestOrderView) => {
     setGuestActionBusy(true);
     setGuestLookupError('');
     setGuestActionNotice('');
@@ -399,7 +580,7 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          orderId: guestOrder.orderId,
+          orderId: targetOrder.orderId,
           phone: guestPhone.trim(),
           reason: guestCancelReason.trim() || '고객 주문 취소/환불 요청',
         }),
@@ -408,10 +589,10 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
       if (!res.ok) {
         setGuestLookupError(data?.error || '주문 취소에 실패했습니다.');
       } else {
-        setGuestOrder(data);
-        setGuestCancelling(false);
+        setGuestOrders((prev) => prev.map((x) => (x.orderId === targetOrder.orderId ? data : x)));
+        setGuestCancellingOrderId(null);
         setGuestCancelReason('');
-        setGuestActionNotice('주문이 취소/환불 처리되었습니다.');
+        setGuestActionNotice(`주문(${targetOrder.orderId})이 취소/환불 처리되었습니다.`);
       }
     } catch {
       setGuestLookupError('주문 취소 중 네트워크 오류가 발생했습니다.');
@@ -421,14 +602,15 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
   };
 
   return (
+    <>
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/45 backdrop-blur-[1px]" onClick={onClose} />
       <div className="relative bg-white rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-6 h-15 border-b border-gray-200 shrink-0">
           <div className="flex items-center gap-2">
-            <User className="w-4 h-4 text-brand" />
+            <Package className="w-4 h-4 text-brand" />
             <h2 className="text-base font-bold text-gray-900">
-              {user ? '주문내역 · 내 정보 · 등급혜택' : '주문조회 · 등급혜택'}
+              {user ? '주문내역 · 배송과정 · 내 정보' : '주문내역 / 배송과정'}
             </h2>
           </div>
           <button
@@ -452,8 +634,8 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
                 : 'border-transparent text-gray-400 hover:text-gray-700'
             }`}
           >
-            <Package className="w-4 h-4" />
-            <span>{user ? `주문내역 (${orders.length})` : '비회원 주문조회'}</span>
+            <Truck className="w-4 h-4" />
+            <span>{user ? `주문내역/배송과정 (${orders.length})` : '비회원 주문내역/배송과정'}</span>
           </button>
           {user && (
             <button
@@ -503,95 +685,110 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
           </div>
         ) : !user ? (
           <div className="flex-1 overflow-y-auto p-6 sm:p-7 space-y-6">
-            <div className="text-center space-y-3.5 pb-6 border-b border-gray-100">
-              <div className="w-12 h-12 mx-auto rounded-full bg-brand-soft text-brand flex items-center justify-center">
-                <User className="w-6 h-6" />
+            {/* 비회원 주문내역 · 배송과정 조회 최우선 배치 */}
+            <div className="space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-sm font-extrabold text-gray-900">
+                    <Truck className="w-4 h-4 text-brand" />
+                    <span>비회원 주문내역 · 배송과정 조회</span>
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-0.5">
+                    주문 시 입력한 <b>이름 + 휴대폰 번호</b> 또는 <b>주문번호 + 휴대폰 번호</b>로 배송과정을 바로 확인할 수 있습니다.
+                  </p>
+                </div>
+                <div className="inline-flex rounded-lg border border-gray-200 bg-gray-100 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setGuestLookupMode('namePhone')}
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                      guestLookupMode === 'namePhone'
+                        ? 'bg-white text-gray-900 shadow-xs'
+                        : 'text-gray-500 hover:text-gray-800'
+                    }`}
+                  >
+                    이름 + 휴대폰
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGuestLookupMode('orderIdPhone')}
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                      guestLookupMode === 'orderIdPhone'
+                        ? 'bg-white text-gray-900 shadow-xs'
+                        : 'text-gray-500 hover:text-gray-800'
+                    }`}
+                  >
+                    주문번호 + 휴대폰
+                  </button>
+                </div>
               </div>
-              <div>
-                <h3 className="text-base font-bold text-gray-900">회원 로그인 · 주문내역 확인</h3>
-                <p className="text-xs text-gray-500 mt-1 leading-relaxed">
-                  로그인하시면 회원 주문 내역에서 송장 등록 전 배송지 변경·취소/환불 및 실시간 배송추적을 이용하실 수 있습니다.
-                </p>
-              </div>
-              <div className="flex items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    openAuthModal('login');
-                  }}
-                  disabled={authBusy}
-                  className="inline-flex items-center justify-center gap-2 h-10 px-5 rounded-xl bg-gray-900 text-white text-xs font-bold hover:bg-black disabled:opacity-50 cursor-pointer"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  로그인
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    openAuthModal('signup');
-                  }}
-                  disabled={authBusy}
-                  className="inline-flex items-center justify-center h-10 px-5 rounded-xl border border-gray-300 text-gray-800 text-xs font-bold hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
-                >
-                  회원가입
-                </button>
-              </div>
-            </div>
 
-            {/* 비회원 주문 · 배송 조회 및 셀프 변경/취소 */}
-            <div className="space-y-3">
-              <div className="flex items-center gap-1.5 text-sm font-bold text-gray-900">
-                <Package className="w-4 h-4 text-brand" />
-                <span>비회원 주문 · 배송 조회 (송장 등록 전 배송지 변경·취소 가능)</span>
-              </div>
+              {recentGuestOrders.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-gray-500">이 기기에서 최근 비회원 주문</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {recentGuestOrders.map((rec) => (
+                      <button
+                        key={rec.orderId}
+                        type="button"
+                        onClick={() => {
+                          setGuestLookupMode('orderIdPhone');
+                          setGuestOrderId(rec.orderId);
+                          setGuestName(rec.name);
+                          setGuestPhone(formatKoreanPhone(rec.phone));
+                          void runGuestLookup({ orderId: rec.orderId, phone: rec.phone });
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-brand/30 bg-brand-soft/60 hover:bg-brand-soft text-[11px] font-semibold text-brand-dark cursor-pointer transition-colors"
+                      >
+                        {rec.name} · {rec.orderName.slice(0, 14)} ({rec.orderId.slice(-6)})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <form
-                onSubmit={async (e) => {
+                onSubmit={(e) => {
                   e.preventDefault();
-                  setGuestLookupError('');
-                  setGuestActionNotice('');
-                  setGuestEditingAddr(false);
-                  setGuestCancelling(false);
-                  setGuestOrder(null);
-                  setGuestLookupBusy(true);
-                  try {
-                    const res = await fetch('/api/orders/lookup', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ orderId: guestOrderId.trim(), phone: guestPhone.trim() }),
-                    });
-                    const data = await res.json().catch(() => ({}));
-                    if (!res.ok) {
-                      setGuestLookupError(data?.error || '일치하는 주문을 찾을 수 없습니다.');
-                    } else {
-                      setGuestOrder(data);
-                    }
-                  } catch {
-                    setGuestLookupError('주문 조회 중 네트워크 오류가 발생했습니다.');
-                  } finally {
-                    setGuestLookupBusy(false);
+                  if (guestLookupMode === 'namePhone') {
+                    void runGuestLookup({ name: guestName.trim(), phone: guestPhone.trim() });
+                  } else {
+                    void runGuestLookup({ orderId: guestOrderId.trim(), phone: guestPhone.trim() });
                   }
                 }}
                 className="rounded-2xl border border-gray-200 bg-gray-50/70 p-4 space-y-3"
               >
                 <div className="grid sm:grid-cols-2 gap-2.5">
-                  <label className="block">
-                    <span className="block text-[11px] font-semibold text-gray-600 mb-1">주문번호</span>
-                    <input
-                      className={inputCls}
-                      value={guestOrderId}
-                      onChange={(e) => setGuestOrderId(e.target.value)}
-                      placeholder="ord-..."
-                      required
-                    />
-                  </label>
+                  {guestLookupMode === 'namePhone' ? (
+                    <label className="block">
+                      <span className="block text-[11px] font-semibold text-gray-600 mb-1">주문자 이름</span>
+                      <input
+                        className={inputCls}
+                        value={guestName}
+                        onChange={(e) => setGuestName(e.target.value)}
+                        placeholder="홍길동"
+                        required
+                      />
+                    </label>
+                  ) : (
+                    <label className="block">
+                      <span className="block text-[11px] font-semibold text-gray-600 mb-1">주문번호</span>
+                      <input
+                        className={inputCls}
+                        value={guestOrderId}
+                        onChange={(e) => setGuestOrderId(e.target.value)}
+                        placeholder="ord-..."
+                        required
+                      />
+                    </label>
+                  )}
                   <label className="block">
                     <span className="block text-[11px] font-semibold text-gray-600 mb-1">주문자 휴대폰 번호</span>
                     <input
                       className={inputCls}
                       value={guestPhone}
-                      onChange={(e) => setGuestPhone(e.target.value)}
+                      onChange={(e) => setGuestPhone(formatKoreanPhone(e.target.value))}
+                      inputMode="tel"
                       placeholder="010-0000-0000"
                       required
                     />
@@ -603,7 +800,7 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
                   className="w-full h-10 rounded-xl bg-brand text-white text-xs font-bold hover:bg-brand-dark disabled:opacity-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Search className="w-3.5 h-3.5" />
-                  {guestLookupBusy ? '조회 중…' : '비회원 주문 조회'}
+                  {guestLookupBusy ? '주문 및 배송과정 조회 중…' : '비회원 주문내역 · 배송과정 조회'}
                 </button>
                 {guestLookupError && <p className="text-xs text-red-600 font-medium">{guestLookupError}</p>}
                 {guestActionNotice && (
@@ -611,205 +808,292 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
                 )}
               </form>
 
-              {guestOrder && (
-                <div className="rounded-2xl border border-gray-200 bg-white p-4 space-y-3 text-xs shadow-sm">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <span className="font-mono font-bold text-gray-900">{guestOrder.orderId}</span>
-                      <span className="block text-[11px] text-gray-400 tabular-nums">
-                        {new Date(guestOrder.createdAt).toLocaleString('ko-KR')}
-                      </span>
-                    </div>
-                    <span
-                      className={`px-2.5 py-1 rounded-full border font-bold ${
-                        ORDER_BADGE_CLS[guestOrder.status] || 'bg-gray-100 text-gray-700 border-gray-200'
-                      }`}
-                    >
-                      {customerStatusLabel(guestOrder.status)}
-                    </span>
-                  </div>
-
-                  <div className="text-gray-900 font-bold text-sm">{guestOrder.orderName}</div>
-                  <div className="flex justify-between text-gray-600">
-                    <span>결제 금액</span>
-                    <span className="font-extrabold text-gray-900 tabular-nums">
-                      {formatKRW(guestOrder.totalAmount)}
-                    </span>
-                  </div>
-
-                  {guestOrder.items?.length > 0 && (
-                    <ul className="pt-2 border-t border-gray-100 space-y-1 text-gray-600">
-                      {guestOrder.items.map((it, idx) => (
-                        <li key={idx} className="flex justify-between">
-                          <span className="truncate pr-2">{it.name}</span>
-                          <span className="shrink-0 tabular-nums">× {it.qty}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-
-                  {guestOrder.shippingAddress && (
-                    <div className="pt-2 border-t border-gray-100 space-y-0.5 text-gray-700">
-                      <div className="text-[11px] font-semibold text-gray-400">배송지</div>
-                      <div>
-                        {guestOrder.shippingAddress.zip ? `[${guestOrder.shippingAddress.zip}] ` : ''}
-                        {guestOrder.shippingAddress.address1} {guestOrder.shippingAddress.address2}
-                      </div>
-                      {guestOrder.shippingAddress.memo && (
-                        <div className="text-[11px] text-gray-500">메모: {guestOrder.shippingAddress.memo}</div>
-                      )}
-                    </div>
-                  )}
-
-                  {guestOrder.shipment && (
-                    <div className="pt-2 border-t border-gray-100 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-gray-800 font-semibold">
-                          {guestOrder.shipment.courierName} ·{' '}
-                          <b className="font-mono">{guestOrder.shipment.trackingNo}</b>
-                        </span>
-                        {guestOrder.shipment.url && (
-                          <a
-                            href={guestOrder.shipment.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-brand-dark font-bold hover:underline"
+              {guestOrders.length > 0 && (
+                <div className="space-y-3">
+                  {guestOrders.map((gOrder) => {
+                    const isEditingThis = guestEditingOrderId === gOrder.orderId;
+                    const isCancellingThis = guestCancellingOrderId === gOrder.orderId;
+                    return (
+                      <div
+                        key={gOrder.orderId}
+                        className="rounded-2xl border border-gray-200 bg-white p-4 space-y-3 text-xs shadow-sm"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="font-mono font-bold text-gray-900">{gOrder.orderId}</span>
+                            <span className="block text-[11px] text-gray-400 tabular-nums">
+                              {new Date(gOrder.createdAt).toLocaleString('ko-KR')}
+                            </span>
+                          </div>
+                          <span
+                            className={`px-2.5 py-1 rounded-full border font-bold ${
+                              ORDER_BADGE_CLS[gOrder.status] || 'bg-gray-100 text-gray-700 border-gray-200'
+                            }`}
                           >
-                            택배사 배송조회 <ExternalLink className="w-3 h-3" />
-                          </a>
+                            {customerStatusLabel(gOrder.status)}
+                          </span>
+                        </div>
+
+                        <DeliveryProgressBar status={gOrder.status} />
+
+                        <div className="text-gray-900 font-bold text-sm">{gOrder.orderName}</div>
+                        <div className="flex justify-between text-gray-600">
+                          <span>결제 금액</span>
+                          <span className="font-extrabold text-gray-900 tabular-nums">
+                            {formatKRW(gOrder.totalAmount)}
+                          </span>
+                        </div>
+
+                        {gOrder.items?.length > 0 && (
+                          <ul className="pt-2 border-t border-gray-100 space-y-1 text-gray-600">
+                            {gOrder.items.map((it, idx) => (
+                              <li key={idx} className="flex justify-between">
+                                <span className="truncate pr-2">{it.name}</span>
+                                <span className="shrink-0 tabular-nums">× {it.qty}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+
+                        {gOrder.shippingAddress && (
+                          <div className="pt-2 border-t border-gray-100 space-y-0.5 text-gray-700">
+                            <div className="text-[11px] font-semibold text-gray-400">배송지</div>
+                            <div>
+                              {gOrder.shippingAddress.zip ? `[${gOrder.shippingAddress.zip}] ` : ''}
+                              {gOrder.shippingAddress.address1} {gOrder.shippingAddress.address2}
+                            </div>
+                            {gOrder.shippingAddress.memo && (
+                              <div className="text-[11px] text-gray-500">
+                                메모: {gOrder.shippingAddress.memo}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {gOrder.shipment && (
+                          <div className="pt-2 border-t border-gray-100 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-gray-800 font-semibold">
+                                {gOrder.shipment.courierName} ·{' '}
+                                <b className="font-mono">{gOrder.shipment.trackingNo}</b>
+                              </span>
+                              {gOrder.shipment.url && (
+                                <a
+                                  href={gOrder.shipment.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-brand-dark font-bold hover:underline"
+                                >
+                                  택배사 배송조회 <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                            {gOrder.liveTracking && (
+                              <div className="rounded-lg bg-sky-50 border border-sky-100 px-2.5 py-1.5 text-[11px] text-sky-900">
+                                실시간 배송추적: <b>{gOrder.liveTracking.summaryText}</b>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {gOrder.status === 'CANCELLED' ? (
+                          <div className="rounded-xl bg-red-50 border border-red-100 px-3 py-2 text-[11px] text-red-700">
+                            <b>취소/환불 완료</b>
+                            {gOrder.cancel?.reason ? ` · 사유: ${gOrder.cancel.reason}` : ''}
+                          </div>
+                        ) : gOrder.canModify ? (
+                          <div className="pt-2 border-t border-gray-100 space-y-2.5">
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={guestActionBusy}
+                                onClick={() => {
+                                  setGuestCancellingOrderId(null);
+                                  setGuestAddrProof(null);
+                                  setGuestAddrToken(undefined);
+                                  setGuestAddrVerified(false);
+                                  if (isEditingThis) {
+                                    setGuestEditingOrderId(null);
+                                  } else {
+                                    setGuestEditingOrderId(gOrder.orderId);
+                                    setGuestAddrDraft(
+                                      gOrder.shippingAddress || { zip: '', address1: '', address2: '', memo: '' },
+                                    );
+                                  }
+                                }}
+                                className="h-8 px-3 rounded-lg border border-gray-300 bg-white text-gray-800 font-bold hover:border-brand hover:text-brand-dark inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <MapPin className="w-3.5 h-3.5" />
+                                배송지 변경
+                              </button>
+                              <button
+                                type="button"
+                                disabled={guestActionBusy}
+                                onClick={() => {
+                                  setGuestEditingOrderId(null);
+                                  setGuestCancellingOrderId(isCancellingThis ? null : gOrder.orderId);
+                                }}
+                                className="h-8 px-3 rounded-lg border border-red-200 bg-white text-red-600 font-bold hover:bg-red-50 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                주문 취소 / 환불
+                              </button>
+                            </div>
+
+                            {isEditingThis && (
+                              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-bold text-gray-800">
+                                    변경할 정식 배송지 선택
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setAddressModalTarget('guest-order')}
+                                    className="h-7 px-2.5 rounded-md bg-gray-900 text-white text-[11px] font-bold hover:bg-black inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Search className="w-3 h-3" />
+                                    정식 주소 검색
+                                  </button>
+                                </div>
+                                {guestAddrVerified && (
+                                  <div className="text-[11px] font-bold text-emerald-700 inline-flex items-center gap-1">
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                    정식 주소 인증 완료
+                                  </div>
+                                )}
+                                <div className="grid grid-cols-[100px_1fr] gap-2">
+                                  <input
+                                    className={`${compactInputCls} bg-gray-100 cursor-pointer`}
+                                    placeholder="우편번호"
+                                    value={guestAddrDraft.zip}
+                                    readOnly
+                                    onClick={() => setAddressModalTarget('guest-order')}
+                                  />
+                                  <input
+                                    className={`${compactInputCls} bg-gray-100 cursor-pointer`}
+                                    placeholder="'정식 주소 검색'을 눌러 선택하세요"
+                                    value={guestAddrDraft.address1}
+                                    readOnly
+                                    onClick={() => setAddressModalTarget('guest-order')}
+                                  />
+                                </div>
+                                <input
+                                  className={compactInputCls}
+                                  placeholder="상세 주소"
+                                  value={guestAddrDraft.address2}
+                                  onChange={(e) =>
+                                    setGuestAddrDraft((d) => ({ ...d, address2: e.target.value }))
+                                  }
+                                />
+                                <input
+                                  className={compactInputCls}
+                                  placeholder="배송 메모"
+                                  value={guestAddrDraft.memo}
+                                  onChange={(e) =>
+                                    setGuestAddrDraft((d) => ({ ...d, memo: e.target.value }))
+                                  }
+                                />
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={guestActionBusy}
+                                    onClick={() => handleGuestSaveAddress(gOrder)}
+                                    className="h-8 px-3.5 rounded-lg bg-brand text-white font-bold hover:bg-brand-dark disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {guestActionBusy ? '저장 중…' : '변경 배송지 저장'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={guestActionBusy}
+                                    onClick={() => setGuestEditingOrderId(null)}
+                                    className="h-8 px-3 rounded-lg border border-gray-300 bg-white text-gray-600 font-semibold cursor-pointer"
+                                  >
+                                    취소
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {isCancellingThis && (
+                              <div className="rounded-xl border border-red-200 bg-red-50/70 p-3 space-y-2">
+                                <input
+                                  className={compactInputCls}
+                                  placeholder="취소/환불 사유 (선택)"
+                                  value={guestCancelReason}
+                                  onChange={(e) => setGuestCancelReason(e.target.value)}
+                                />
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={guestActionBusy}
+                                    onClick={() => handleGuestCancelOrder(gOrder)}
+                                    className="h-8 px-3.5 rounded-lg bg-red-600 text-white font-bold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {guestActionBusy ? '처리 중…' : '주문 취소/환불 확정'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={guestActionBusy}
+                                    onClick={() => setGuestCancellingOrderId(null)}
+                                    className="h-8 px-3 rounded-lg border border-gray-300 bg-white text-gray-600 font-semibold cursor-pointer"
+                                  >
+                                    닫기
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="pt-2 border-t border-gray-100 flex items-center gap-1.5 text-[11px] text-gray-500">
+                            <Lock className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                            <span>송장 등록(출고)이 완료되어 배송지 변경 및 취소/환불이 불가합니다.</span>
+                          </div>
                         )}
                       </div>
-                      {guestOrder.liveTracking && (
-                        <div className="rounded-lg bg-sky-50 border border-sky-100 px-2.5 py-1.5 text-[11px] text-sky-900">
-                          실시간 배송추적: <b>{guestOrder.liveTracking.summaryText}</b>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {guestOrder.status === 'CANCELLED' ? (
-                    <div className="rounded-xl bg-red-50 border border-red-100 px-3 py-2 text-[11px] text-red-700">
-                      <b>취소/환불 완료</b>
-                      {guestOrder.cancel?.reason ? ` · 사유: ${guestOrder.cancel.reason}` : ''}
-                    </div>
-                  ) : guestOrder.canModify ? (
-                    <div className="pt-2 border-t border-gray-100 space-y-2.5">
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={guestActionBusy}
-                          onClick={() => {
-                            setGuestCancelling(false);
-                            setGuestEditingAddr((v) => !v);
-                            setGuestAddrDraft(
-                              guestOrder.shippingAddress || { zip: '', address1: '', address2: '', memo: '' },
-                            );
-                          }}
-                          className="h-8 px-3 rounded-lg border border-gray-300 bg-white text-gray-800 font-bold hover:border-brand hover:text-brand-dark inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <MapPin className="w-3.5 h-3.5" />
-                          배송지 변경
-                        </button>
-                        <button
-                          type="button"
-                          disabled={guestActionBusy}
-                          onClick={() => {
-                            setGuestEditingAddr(false);
-                            setGuestCancelling((v) => !v);
-                          }}
-                          className="h-8 px-3 rounded-lg border border-red-200 bg-white text-red-600 font-bold hover:bg-red-50 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          주문 취소 / 환불
-                        </button>
-                      </div>
-
-                      {guestEditingAddr && (
-                        <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 space-y-2">
-                          <div className="grid grid-cols-[110px_1fr] gap-2">
-                            <input
-                              className={compactInputCls}
-                              placeholder="우편번호"
-                              value={guestAddrDraft.zip}
-                              onChange={(e) => setGuestAddrDraft((d) => ({ ...d, zip: e.target.value }))}
-                            />
-                            <input
-                              className={compactInputCls}
-                              placeholder="기본 주소"
-                              value={guestAddrDraft.address1}
-                              onChange={(e) => setGuestAddrDraft((d) => ({ ...d, address1: e.target.value }))}
-                            />
-                          </div>
-                          <input
-                            className={compactInputCls}
-                            placeholder="상세 주소"
-                            value={guestAddrDraft.address2}
-                            onChange={(e) => setGuestAddrDraft((d) => ({ ...d, address2: e.target.value }))}
-                          />
-                          <input
-                            className={compactInputCls}
-                            placeholder="배송 메모"
-                            value={guestAddrDraft.memo}
-                            onChange={(e) => setGuestAddrDraft((d) => ({ ...d, memo: e.target.value }))}
-                          />
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              disabled={guestActionBusy}
-                              onClick={handleGuestSaveAddress}
-                              className="h-8 px-3.5 rounded-lg bg-brand text-white font-bold hover:bg-brand-dark disabled:opacity-50 cursor-pointer"
-                            >
-                              {guestActionBusy ? '저장 중…' : '변경 배송지 저장'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={guestActionBusy}
-                              onClick={() => setGuestEditingAddr(false)}
-                              className="h-8 px-3 rounded-lg border border-gray-300 bg-white text-gray-600 font-semibold cursor-pointer"
-                            >
-                              취소
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {guestCancelling && (
-                        <div className="rounded-xl border border-red-200 bg-red-50/70 p-3 space-y-2">
-                          <input
-                            className={compactInputCls}
-                            placeholder="취소/환불 사유 (선택)"
-                            value={guestCancelReason}
-                            onChange={(e) => setGuestCancelReason(e.target.value)}
-                          />
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              disabled={guestActionBusy}
-                              onClick={handleGuestCancelOrder}
-                              className="h-8 px-3.5 rounded-lg bg-red-600 text-white font-bold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
-                            >
-                              {guestActionBusy ? '처리 중…' : '주문 취소/환불 확정'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={guestActionBusy}
-                              onClick={() => setGuestCancelling(false)}
-                              className="h-8 px-3 rounded-lg border border-gray-300 bg-white text-gray-600 font-semibold cursor-pointer"
-                            >
-                              닫기
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="pt-2 border-t border-gray-100 flex items-center gap-1.5 text-[11px] text-gray-500">
-                      <Lock className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-                      <span>송장 등록(출고)이 완료되어 배송지 변경 및 취소/환불이 불가합니다.</span>
-                    </div>
-                  )}
+                    );
+                  })}
                 </div>
               )}
+            </div>
+
+            {/* 회원이신 경우 로그인 유도 카드 */}
+            <div className="rounded-2xl border border-gray-200 bg-gray-50/60 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-full bg-brand-soft text-brand flex items-center justify-center shrink-0">
+                  <User className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-gray-900">회원으로 구매하셨나요?</div>
+                  <p className="text-[11px] text-gray-500 mt-0.5">
+                    로그인하면 내 모든 주문내역과 배송과정을 자동으로 확인할 수 있습니다.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openAuthModal('login');
+                  }}
+                  disabled={authBusy}
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl bg-gray-900 text-white text-xs font-bold hover:bg-black disabled:opacity-50 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  로그인
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openAuthModal('signup');
+                  }}
+                  disabled={authBusy}
+                  className="inline-flex items-center justify-center h-9 px-3.5 rounded-xl border border-gray-300 bg-white text-gray-800 text-xs font-bold hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
+                >
+                  회원가입
+                </button>
+              </div>
             </div>
           </div>
         ) : viewTab === 'orders' ? (
@@ -882,6 +1166,8 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
                           {customerStatusLabel(o.status)}
                         </span>
                       </div>
+
+                      <DeliveryProgressBar status={o.status} />
 
                       {/* 상품 목록 및 금액 */}
                       <div className="rounded-xl bg-gray-50/80 border border-gray-100 p-3 space-y-1.5">
@@ -1003,19 +1289,37 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
 
                           {isEditingAddr && (
                             <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 space-y-2">
-                              <div className="text-[11px] font-bold text-gray-800">변경할 배송지 입력</div>
-                              <div className="grid grid-cols-[110px_1fr] gap-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="text-[11px] font-bold text-gray-800">변경할 정식 배송지 선택</div>
+                                <button
+                                  type="button"
+                                  onClick={() => setAddressModalTarget('member-order')}
+                                  className="h-7 px-2.5 rounded-md bg-gray-900 text-white text-[11px] font-bold hover:bg-black inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Search className="w-3 h-3" />
+                                  정식 주소 검색
+                                </button>
+                              </div>
+                              {memberAddrVerified && (
+                                <div className="text-[11px] font-bold text-emerald-700 inline-flex items-center gap-1">
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                  정식 주소 인증 완료
+                                </div>
+                              )}
+                              <div className="grid grid-cols-[100px_1fr] gap-2">
                                 <input
-                                  className={compactInputCls}
+                                  className={`${compactInputCls} bg-gray-100 cursor-pointer`}
                                   placeholder="우편번호"
                                   value={addrDraft.zip}
-                                  onChange={(e) => setAddrDraft((d) => ({ ...d, zip: e.target.value }))}
+                                  readOnly
+                                  onClick={() => setAddressModalTarget('member-order')}
                                 />
                                 <input
-                                  className={compactInputCls}
-                                  placeholder="기본 주소"
+                                  className={`${compactInputCls} bg-gray-100 cursor-pointer`}
+                                  placeholder="'정식 주소 검색'을 눌러 선택하세요"
                                   value={addrDraft.address1}
-                                  onChange={(e) => setAddrDraft((d) => ({ ...d, address1: e.target.value }))}
+                                  readOnly
+                                  onClick={() => setAddressModalTarget('member-order')}
                                 />
                               </div>
                               <input
@@ -1304,23 +1608,37 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
                     </label>
                   </div>
 
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-gray-600">정식 주소</span>
+                    <button
+                      type="button"
+                      onClick={() => setAddressModalTarget('profile')}
+                      className="h-8 px-3 rounded-lg bg-gray-900 text-white text-xs font-bold hover:bg-black inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      정식 주소 검색
+                    </button>
+                  </div>
+
                   <div className="grid grid-cols-[120px_1fr] gap-3">
                     <label className="block">
                       <span className="block text-xs font-semibold text-gray-600 mb-1">우편번호</span>
                       <input
-                        className={inputCls}
+                        className={`${inputCls} bg-gray-100 cursor-pointer`}
                         value={zip}
-                        onChange={(e) => setZip(e.target.value)}
+                        readOnly
+                        onClick={() => setAddressModalTarget('profile')}
                         placeholder="06000"
                       />
                     </label>
                     <label className="block">
                       <span className="block text-xs font-semibold text-gray-600 mb-1">기본 주소</span>
                       <input
-                        className={inputCls}
+                        className={`${inputCls} bg-gray-100 cursor-pointer`}
                         value={address1}
-                        onChange={(e) => setAddress1(e.target.value)}
-                        placeholder="도로명 또는 지번 주소"
+                        readOnly
+                        onClick={() => setAddressModalTarget('profile')}
+                        placeholder="'정식 주소 검색'으로 선택하세요"
                       />
                     </label>
                   </div>
@@ -1366,5 +1684,12 @@ export function OrderLookup({ open, onClose }: OrderLookupProps) {
         )}
       </div>
     </div>
+
+    <OfficialAddressModal
+      open={Boolean(addressModalTarget)}
+      onClose={() => setAddressModalTarget(null)}
+      onSelect={handleOfficialAddressPicked}
+    />
+    </>
   );
 }
