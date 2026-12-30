@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown } from 'lucide-react';
+import { ArrowLeft, ChevronDown, LogIn, ShoppingBag, X } from 'lucide-react';
 import { Product, LegalType } from '../types';
 import { useI18n, formatKRW } from '../i18n';
 import { useCatalog } from '../store/catalog';
@@ -63,21 +63,32 @@ export function ProductDetail({
 }: ProductDetailProps) {
   const { t, lang } = useI18n();
   const cart = useCart();
-  const { user, isMember, memberTier } = useAuth();
+  const { user, isMember, memberTier, openAuthModal } = useAuth();
   const { getInfo, items, config } = useCatalog();
   const catalogItem = items.find((i) => i.id === product.id);
   const { info, data, status } = useTranslatedInfo(product, getInfo(product.id), lang);
   const [qty, setQty] = useState(1);
   const [activeTab, setActiveTab] = useState<DetailTabId>('detail-story');
   const [selectedThumb, setSelectedThumb] = useState<string | null>(null);
+  const [guestBuyPromptOpen, setGuestBuyPromptOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setQty(1);
     setSelectedThumb(null);
     setActiveTab('detail-story');
+    setGuestBuyPromptOpen(false);
     rootRef.current?.scrollTo({ top: 0 });
   }, [product.id]);
+
+  useEffect(() => {
+    if (!guestBuyPromptOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGuestBuyPromptOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [guestBuyPromptOpen]);
 
   const byId = (id?: string) => (id ? products.find((p) => p.id === id) : undefined);
   const isCosmetic =
@@ -118,7 +129,14 @@ export function ProductDetail({
     cart.add(product.id, qty);
     onAdded();
   };
-  const buyNow = () => cart.startCheckout([{ id: product.id, qty }], 'direct');
+  const proceedBuyNow = () => cart.startCheckout([{ id: product.id, qty }], 'direct');
+  const buyNow = () => {
+    if (!user) {
+      setGuestBuyPromptOpen(true);
+      return;
+    }
+    proceedBuyNow();
+  };
 
   const scrollToSection = (sectionId: DetailTabId) => {
     setActiveTab(sectionId);
@@ -594,6 +612,65 @@ export function ProductDetail({
           >
             {t.detail.buyNow}
           </button>
+        </div>
+      )}
+
+      {/* 비회원 바로구매 확인 모달 */}
+      {guestBuyPromptOpen && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center p-4">
+          <div
+            className="absolute inset-0 bg-black/45 backdrop-blur-[1px]"
+            onClick={() => setGuestBuyPromptOpen(false)}
+          />
+          <div className="relative bg-white rounded-2xl w-full max-w-sm shadow-2xl border border-gray-100 overflow-hidden">
+            <div className="flex items-center justify-between px-5 h-13 border-b border-gray-100">
+              <span className="text-xs font-bold text-gray-500">비회원 구매 확인</span>
+              <button
+                type="button"
+                onClick={() => setGuestBuyPromptOpen(false)}
+                aria-label="닫기"
+                className="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 text-center space-y-4">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-brand-soft text-brand flex items-center justify-center">
+                <ShoppingBag className="w-6 h-6" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-extrabold text-gray-900">
+                  로그인 없이 바로 구매하시겠습니까?
+                </h3>
+                <p className="text-xs text-gray-500 leading-relaxed">
+                  회원가입 없이 이름·전화번호·정식 주소 입력 후 바로 구매하실 수 있습니다. 로그인하시면 회원가 혜택이 자동 적용됩니다.
+                </p>
+              </div>
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGuestBuyPromptOpen(false);
+                    proceedBuyNow();
+                  }}
+                  className="w-full h-11 rounded-xl bg-brand text-white text-sm font-bold hover:bg-brand-dark transition-colors cursor-pointer"
+                >
+                  로그인 없이 바로 구매
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGuestBuyPromptOpen(false);
+                    openAuthModal('login');
+                  }}
+                  className="w-full h-11 rounded-xl border border-gray-300 bg-white text-gray-900 text-sm font-bold hover:bg-gray-50 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  로그인하고 구매하기
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
